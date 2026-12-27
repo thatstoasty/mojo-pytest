@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mojo-pytest"
+version = "0.1.0"
+description = "A pytest plugin that collects and runs Mojo TestSuite files."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Mikhail Tavarez" }]
+requires-python = ">=3.10"
+dependencies = ["pytest>=8.4"]
+classifiers = [
+    "Framework :: Pytest",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Testing",
+]
+
+[project.entry-points.pytest11]
+mojo = "mojo_pytest.plugin"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mojo_pytest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.pixi.workspace]
+channels = ["https://conda.modular.com/max", "conda-forge"]
+platforms = ["osx-arm64", "linux-64", "linux-aarch64"]
+
+[tool.pixi.dependencies]
+mojo = ">=1.3.0,<1.4.0"
+pytest-xdist = "*"
+
+[tool.pixi.pypi-dependencies]
+mojo-pytest = { path = ".", editable = true }
+
+[tool.pixi.tasks]
+tests = "pytest -n 4"

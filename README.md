@@ -1,1 +1,104 @@
 # mojo-pytest
+
+A [pytest](https://docs.pytest.org) plugin that runs Mojo tests. It collects ordinary `TestSuite` files, so they need no changes and still run on their own with `mojo run`.
+
+```console
+$ pytest -v
+test/test_math.mojo::test_add PASSED                                     [ 33%]
+test/test_math.mojo::test_divide FAILED                                  [ 66%]
+test/test_python_side.py::test_import PASSED                             [100%]
+
+=================================== FAILURES ===================================
+_________________________________ test_divide __________________________________
+`left == right` comparison failed:
+   left: 2
+  right: 3
+  reason: rounds down
+
+/project/test/test_math.mojo:12: AssertionError
+```
+
+## Install
+
+It needs Python 3.10+, pytest 8.4+, and `mojo` on `PATH` or in the same environment as Python. It is developed against Mojo 1.3, on macOS and Linux only (Mojo has no native Windows support).
+
+It isn't on PyPI yet, so install it from a checkout:
+
+```bash
+pip install -e path/to/mojo-pytest
+```
+
+or, in a pixi project:
+
+```toml
+[pypi-dependencies]
+mojo-pytest = { path = "path/to/mojo-pytest", editable = true }
+```
+
+## How it works
+
+Each file is built once with `mojo build`. Each test then runs in its own process, as `./binary --only test_name`:
+
+- A crash, hang or `abort()` fails one test, and its output is attached to that test.
+- Your `main()` runs every time, so setup in it and `suite.skip[...]()` work as usual.
+- Tests can't share state, even within a file. Expensive setup in `main()` is repeated for every test.
+
+Files build in the background, `mojo_jobs` at a time, and tests start as soon as the first file is ready.
+
+### What is collected
+
+| File | Collected as |
+| --- | --- |
+| Uses `discover_tests[__functions_in_module()]` | Each `test_*` function |
+| Registers tests with `suite.test[f]()` | Each registered function |
+| Has a `main()` but no tests it can select | One test named `main`, which passes if the program exits with 0 |
+| Has `test_*` functions but no `main()` | A collection error |
+| Has neither | Nothing |
+
+Collection reads the source without compiling it. A file named on the command line is collected even if its name doesn't match `mojo_files`.
+
+A test that exits with 0 but never reports a result counts as a failure, because it may not have run.
+
+### Cached binaries
+
+Binaries are kept in pytest's cache directory and reused until the test file, a project file it imports, the build flags, or the Mojo installation changes. `pytest --cache-clear` rebuilds everything. Compiler warnings from successful builds aren't shown.
+
+## Options
+
+Set these in your pytest configuration:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `mojo_files` | `test_*.mojo *_test.mojo` | File name patterns to collect |
+| `mojo_include` | `.` | Import directories (`-I`), relative to pytest's root directory |
+| `mojo_defines` | `ASSERT=all` | Defines (`-D`); setting this replaces the default |
+| `mojo_build_args` | | Extra arguments for `mojo build` |
+| `mojo_executable` | `mojo` | The Mojo executable |
+| `mojo_jobs` | CPU count, at most 4 | Files to build at once (or `--mojo-jobs N`) |
+| `mojo_timeout` | `0` (no limit) | Seconds each test may run (or `--mojo-timeout SECONDS`) |
+
+```toml
+[tool.pytest.ini_options]
+mojo_include = ["src"]
+mojo_timeout = "60"
+```
+
+Tests run with pytest's root directory as their working directory. Mojo tests have a `mojo` marker, so `-m "not mojo"` leaves them out.
+
+pytest fixtures and `parametrize` don't apply to Mojo tests.
+
+### Running in parallel
+
+With [pytest-xdist](https://pytest-xdist.readthedocs.io), group tests by file so that workers don't wait for each other's builds:
+
+```bash
+pytest -n 4 --dist loadfile
+```
+
+Each worker then builds the files it is given, so `-n` sets the number of builds at once and `mojo_jobs` has no effect.
+
+## Development
+
+```bash
+pixi run tests
+```
