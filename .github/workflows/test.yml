@@ -37,5 +37,20 @@ jobs:
           locked: true
           cache: true
 
+      # Releases are tagged with the version in pixi.toml, but pip installs the one in pyproject.toml.
+      - name: Check that the package versions match
+        shell: pixi run --locked python {0}
+        run: |
+          import sys
+          import tomllib
+
+          with open("pyproject.toml", "rb") as file:
+              python = tomllib.load(file)["project"]["version"]
+          with open("pixi.toml", "rb") as file:
+              conda = tomllib.load(file)["workspace"]["version"]
+          if python != conda:
+              sys.exit(f"::error::pyproject.toml has version {python}, but pixi.toml has {conda}")
+          print(f"Both are {python}")
+
       - name: Run tests
         run: pixi run --locked tests
