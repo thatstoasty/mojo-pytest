@@ -1,9 +1,12 @@
-"""The pytest hooks: collects `.mojo` files, builds each one once, and runs one process per test."""
+"""The pytest hooks: collects Mojo files and examples, builds each one once, and runs one process per test."""
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
+import re
+import shlex
 import sys
 import tempfile
 from collections.abc import Iterable, Iterator
@@ -15,6 +18,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from mojo_pytest.builder import SOURCE_SUFFIXES, Builder, BuildError, BuildOptions
+from mojo_pytest.markdown import MARKDOWN_SUFFIXES, Example, find_examples
 from mojo_pytest.process import ProcessRunner
 from mojo_pytest.report import Outcome, read_result, read_script_result, without_report
 from mojo_pytest.scanner import scan
@@ -32,7 +36,15 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         metavar="SECONDS",
         help="fail a Mojo test that runs longer than this; 0 means no limit (overrides mojo_timeout)",
     )
+    group.addoption(
+        "--mojo-build-args",
+        action="append",
+        default=[],
+        metavar="ARGS",
+        help="more arguments for mojo build, after those in the settings: --mojo-build-args='-D NAME -Xlinker lib.a'",
+    )
     parser.addini("mojo_files", "file name patterns for Mojo tests", "args", ["test_*.mojo", "*_test.mojo"])
+    parser.addini("mojo_markdown", "file name patterns for Markdown files with Mojo examples", "args", [])
     parser.addini("mojo_include", "import directories (-I), relative to the root directory", "args", ["."])
     parser.addini("mojo_defines", "defines (-D) for mojo build", "args", ["ASSERT=all"])
     parser.addini("mojo_build_args", "extra arguments for mojo build", "args", [])
@@ -52,14 +64,18 @@ def pytest_unconfigure(config: pytest.Config) -> None:
         session.close()
 
 
-def pytest_collect_file(file_path: Path, parent: pytest.Collector) -> MojoFile | None:
-    if file_path.suffix not in SOURCE_SUFFIXES:
+def pytest_collect_file(file_path: Path, parent: pytest.Collector) -> MojoFile | MarkdownFile | None:
+    if file_path.suffix in SOURCE_SUFFIXES:
+        kind, patterns = MojoFile, "mojo_files"
+    elif file_path.suffix in MARKDOWN_SUFFIXES:
+        kind, patterns = MarkdownFile, "mojo_markdown"
+    else:
         return None
     # Like pytest's own Python files, a file named on the command line needn't match the patterns.
     wanted = parent.session.isinitpath(file_path) or any(
-        file_path.match(pattern) for pattern in parent.config.getini("mojo_files")
+        file_path.match(pattern) for pattern in parent.config.getini(patterns)
     )
-    return MojoFile.from_parent(parent, path=file_path) if wanted else None
+    return kind.from_parent(parent, path=file_path) if wanted else None
 
 
 # The innermost wrapper, so that it finishes before pytest-cov's, which makes the report.
@@ -70,7 +86,7 @@ def pytest_runtestloop(session: pytest.Session) -> Iterator[None]:
         return (yield)
     mojo = config.stash[_SESSION]
     items = [item for item in session.items if isinstance(item, MojoItem) and not item.get_closest_marker("skip")]
-    mojo.start_builds(item.path for item in items)
+    mojo.start_builds(item.source for item in items)
     try:
         return (yield)
     finally:
@@ -103,6 +119,11 @@ class MojoSession:
                 raise pytest.UsageError(f"mojo_coverage needs pytest-cov: {error}") from error
             self.recorder = pytest_cov.start(config, self.processes)
         self._config = config
+        try:
+            given_args = [arg for args in config.getoption("mojo_build_args") for arg in shlex.split(args)]
+        except ValueError as error:
+            raise pytest.UsageError(f"--mojo-build-args: {error}") from error
+        self._build_args = (*config.getini("mojo_build_args"), *given_args)
         self._jobs = max(1, _option(config, "mojo_jobs"))
         # Every xdist worker builds ahead, and `Builder` limits them to `mojo_jobs` between them.
         workers = getattr(config, "workerinput", {}).get("workercount", 1)
@@ -110,6 +131,7 @@ class MojoSession:
         self._builds: dict[Path, Future[Path | None]] = {}
         self._builder: Builder | None = None
         self._temporary_cache: tempfile.TemporaryDirectory[str] | None = None
+        self._cache: Path | None = None
 
     def start_builds(self, paths: Iterable[Path]) -> None:
         """Builds `paths` in the background, leaving out any that another worker is building."""
@@ -132,6 +154,19 @@ class MojoSession:
                 raise
         return binary
 
+    def write_example(self, document: Path, example: Example) -> Path:
+        """Puts an example in a file of its own, always the same one, and returns it."""
+        key = hashlib.sha256(f"{document}::{example.name}".encode()).hexdigest()[:16]
+        # The prefix keeps the name from hiding a package that the example imports.
+        file = self._cache_dir() / "examples" / f"example_{key}.mojo"
+        if not file.is_file() or file.read_text(encoding="utf-8") != example.code:
+            file.parent.mkdir(exist_ok=True)
+            # Replaced in one step, because another xdist worker may be reading it.
+            partial = file.with_suffix(f".{os.getpid()}")
+            partial.write_text(example.code, encoding="utf-8")
+            partial.replace(file)
+        return file
+
     def close(self, finish_builds: bool = False) -> None:
         if finish_builds:
             self._pool.shutdown(cancel_futures=True)
@@ -147,18 +182,21 @@ class MojoSession:
                 mojo=self._config.getini("mojo_executable"),
                 include=tuple(self._config.getini("mojo_include")),
                 defines=tuple(self._config.getini("mojo_defines")),
-                extra_args=tuple(self._config.getini("mojo_build_args")),
+                extra_args=self._build_args,
             )
             compiler = self.recorder.compiler if self.recorder else None
             self._builder = Builder(options, self._cache_dir(), self.processes, self._jobs, compiler)
         return self._builder
 
     def _cache_dir(self) -> Path:
-        # In pytest's cache, so `--cache-clear` forces a rebuild.
-        if cache := getattr(self._config, "cache", None):
-            return cache.mkdir("mojo")
-        self._temporary_cache = tempfile.TemporaryDirectory(prefix="mojo-pytest-")
-        return Path(self._temporary_cache.name)
+        if self._cache is None:
+            # In pytest's cache, so `--cache-clear` forces a rebuild.
+            if cache := getattr(self._config, "cache", None):
+                self._cache = cache.mkdir("mojo")
+            else:
+                self._temporary_cache = tempfile.TemporaryDirectory(prefix="mojo-pytest-")
+                self._cache = Path(self._temporary_cache.name)
+        return self._cache
 
 
 _SESSION = pytest.StashKey[MojoSession]()
@@ -188,6 +226,14 @@ class MojoFile(pytest.File):
             yield MojoItem.from_parent(self, name=test.name, line=test.line, is_script=found.is_script)
 
 
+class MarkdownFile(pytest.File):
+    """A Markdown file whose Mojo examples are tests."""
+
+    def collect(self) -> Iterator[MojoExample]:
+        for example in find_examples(self.path.read_text(encoding="utf-8")):
+            yield MojoExample.from_parent(self, name=example.name, example=example)
+
+
 class MojoFailure(Exception):
     """A Mojo test failed; the message is the whole report."""
 
@@ -196,6 +242,11 @@ class MojoItem(pytest.Item):
     """One test function, run in a process of its own so a crash or hang can't affect another."""
 
     parent: MojoFile
+
+    @property
+    def source(self) -> Path:
+        """The file to build."""
+        return self.path
 
     def __init__(self, *, line: int, is_script: bool, **kwargs) -> None:
         super().__init__(**kwargs)
@@ -243,3 +294,53 @@ class MojoItem(pytest.Item):
 
     def reportinfo(self) -> tuple[Path, int, str]:
         return self.path, self._line, self.name
+
+
+class MojoExample(MojoItem):
+    """A complete program from a Markdown file, which passes if it builds and exits with 0."""
+
+    parent: MarkdownFile
+
+    def __init__(self, *, example: Example, **kwargs) -> None:
+        super().__init__(line=example.line, is_script=True, **kwargs)
+        self._example = example
+
+    @property
+    def source(self) -> Path:
+        return self._mojo.write_example(self.path, self._example)
+
+    def setup(self) -> None:
+        try:
+            self._binary = self._mojo.binary(self.source)
+            return
+        except BuildError as error:
+            message = f"{self.name} did not build\n{self._relocate(str(error))}"
+        if not scan(self._example.code).has_main:
+            message += "\n\nIf it isn't meant to be a complete program, start the block with ```mojo snippet"
+        pytest.fail(message, pytrace=False)
+
+    def runtest(self) -> None:
+        if not self._example.runs:
+            return
+        recorder = self._mojo.recorder
+        # Examples often create files, which shouldn't end up in the project.
+        with (
+            tempfile.TemporaryDirectory(prefix="mojo-pytest-", ignore_cleanup_errors=True) as directory,
+            recorder.measure(self.nodeid, ignore=self.source) if recorder else nullcontext() as env,
+        ):
+            completed = self._mojo.processes.run(
+                [self._binary], cwd=Path(directory), timeout=self._mojo.timeout, env=env
+            )
+        sys.stdout.write(completed.stdout)
+        sys.stderr.write(self._relocate(without_report(completed.stderr)))
+        result = read_script_result(completed, self._mojo.timeout)
+        if result.outcome is Outcome.FAILED:
+            raise MojoFailure(self._relocate(result.message))
+
+    def _relocate(self, text: str) -> str:
+        """Makes locations in the extracted file point into the Markdown file instead."""
+        # The line after the fence is the example's first.
+        first = self._example.line + 1
+        return re.sub(
+            rf"{re.escape(str(self.source))}:(\d+)", lambda match: f"{self.path}:{int(match[1]) + first}", text
+        )

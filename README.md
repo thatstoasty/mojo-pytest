@@ -119,6 +119,28 @@ Collection reads the source without compiling it. A file named on the command li
 
 A test that exits with 0 but never reports a result counts as a failure, because it may not have run.
 
+### Examples in Markdown
+
+Complete programs in a README or other Markdown file can be tests too. Name the file on the command line or in `testpaths`, or set `mojo_markdown` to the patterns to look for:
+
+```console
+$ pytest -v README.md
+README.md::quick-start PASSED                                            [ 50%]
+README.md::transactions FAILED                                           [100%]
+```
+
+Each block fenced as `mojo` is built, then run in an empty temporary directory, and passes if it exits with 0. Tests are named after the heading they are under, with `-2`, `-3` and so on when it has several. Errors point to the line in the Markdown file.
+
+Words after `mojo` change what happens to a block, and GitHub still highlights it:
+
+| Fence | Meaning |
+| --- | --- |
+| ` ```mojo ` | Build it and run it |
+| ` ```mojo no_run ` | Only build it, for example because it needs a file or a server |
+| ` ```mojo snippet ` | Not a complete program, so leave it out |
+
+A block without a `main()` fails unless it is marked `snippet`.
+
 ### Cached binaries
 
 Binaries are kept in pytest's cache directory and reused until the test file, a project file it imports, the build flags, or the Mojo installation changes. `pytest --cache-clear` rebuilds everything. Compiler warnings from successful builds aren't shown.
@@ -130,9 +152,10 @@ Set these in your pytest configuration:
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `mojo_files` | `test_*.mojo *_test.mojo` | File name patterns to collect |
+| `mojo_markdown` | | File name patterns of Markdown files whose [examples](#examples-in-markdown) to collect |
 | `mojo_include` | `.` | Import directories (`-I`), relative to pytest's root directory |
 | `mojo_defines` | `ASSERT=all` | Defines (`-D`); setting this replaces the default |
-| `mojo_build_args` | | Extra arguments for `mojo build` |
+| `mojo_build_args` | | Extra arguments for `mojo build` (`--mojo-build-args ARGS` adds more) |
 | `mojo_executable` | `mojo` | The Mojo executable |
 | `mojo_jobs` | CPU count, at most 4 | Files to build at once, across all xdist workers (or `--mojo-jobs N`) |
 | `mojo_timeout` | `0` (no limit) | Seconds each test may run (or `--mojo-timeout SECONDS`) |
@@ -147,6 +170,18 @@ mojo_timeout = "60"
 Tests run with pytest's root directory as their working directory. Mojo tests have a `mojo` marker, so `-m "not mojo"` leaves them out.
 
 pytest fixtures and `parametrize` don't apply to Mojo tests.
+
+### Compiler arguments and static linking
+
+`--mojo-build-args` adds to the settings for one run, so the same tests can also run in another configuration, such as with a library linked statically:
+
+```bash
+pytest --mojo-build-args="-D SQLITE_STATIC -Xlinker build/libsqlite3.a"
+```
+
+Quote it as one argument, with the `=`. It can be given more than once. Relative paths start from pytest's root directory. Each configuration's binaries are cached separately, and a file passed as an argument of its own, like the archive here, is rebuilt against when it changes.
+
+The tests get the same environment as pytest. If your code can also load the library at runtime, make sure that would fail, or a mistake in the static build could go unnoticed.
 
 ### Running in parallel
 
