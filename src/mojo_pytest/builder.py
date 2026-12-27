@@ -8,6 +8,7 @@ import os
 import shutil
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -21,6 +22,7 @@ PACKAGE_SUFFIXES = (".mojoc", ".mojopkg", ".📦")
 # Enough to switch between a few sets of flags, or branches, without rebuilding.
 _BINARIES_KEPT = 3
 _BUILD_ATTEMPTS = 3
+_SLOT_POLL_SECONDS = 0.02
 
 
 class BuildError(Exception):
@@ -63,49 +65,95 @@ class _SourceFile:
 class Builder:
     """Turns test files into binaries. Safe to call from several threads and several processes."""
 
-    def __init__(self, options: BuildOptions, cache_dir: Path, processes: ProcessRunner) -> None:
+    def __init__(self, options: BuildOptions, cache_dir: Path, processes: ProcessRunner, jobs: int = 1) -> None:
+        """Creates a builder.
+
+        Args:
+            options: How to run `mojo build`.
+            cache_dir: Where binaries are kept. Builders that share it cooperate through lock files.
+            processes: Runs the compiler.
+            jobs: How many builds may run at once, counting every builder that shares `cache_dir`.
+        """
         self._options = options
         self._cache_dir = cache_dir
+        self._jobs = jobs
         self._processes = processes
         self._sources: dict[tuple[Path, int, int], _SourceFile] = {}
         self._toolchain_lock = threading.Lock()
         self._toolchain: tuple[str, str] | None = None
 
     def build(self, path: Path) -> Path:
-        """Returns a binary built from `path` as it is now.
+        """Returns a binary built from `path` as it is now, waiting if it is already being built.
 
         Raises:
             BuildError: If the file doesn't compile or `mojo` can't be found.
         """
         mojo, toolchain = self._find_toolchain()
+        file_dir = self._file_dir(path)
+        with _locked(file_dir / "lock"):
+            return self._build_locked(path, file_dir, mojo, toolchain)
+
+    def build_unless_busy(self, path: Path) -> Path | None:
+        """Like `build`, but returns None at once if another thread or process is building `path`."""
+        mojo, toolchain = self._find_toolchain()
+        file_dir = self._file_dir(path)
+        try:
+            with _locked(file_dir / "lock", wait=False):
+                return self._build_locked(path, file_dir, mojo, toolchain)
+        except BlockingIOError:
+            return None
+
+    def _file_dir(self, path: Path) -> Path:
         location = hashlib.sha256(str(path).encode()).hexdigest()[:8]
         file_dir = self._cache_dir / f"{path.stem}-{location}"
         file_dir.mkdir(parents=True, exist_ok=True)
+        return file_dir
 
-        with _locked(file_dir / "lock"):
-            for _ in range(_BUILD_ATTEMPTS):
-                fingerprint = self._fingerprint(path, toolchain)
-                binary = file_dir / fingerprint / path.stem
-                if binary.is_file():
-                    os.utime(binary.parent)
-                    return binary
+    def _build_locked(self, path: Path, file_dir: Path, mojo: str, toolchain: str) -> Path:
+        for _ in range(_BUILD_ATTEMPTS):
+            fingerprint = self._fingerprint(path, toolchain)
+            binary = file_dir / fingerprint / path.stem
+            if binary.is_file():
+                os.utime(binary.parent)
+                return binary
 
-                binary.parent.mkdir(exist_ok=True)
-                partial = binary.with_name(f"{binary.name}.partial")
-                command = [mojo, "build", *self._options.flags(), str(path), "-o", str(partial)]
+            binary.parent.mkdir(exist_ok=True)
+            partial = binary.with_name(f"{binary.name}.partial")
+            command = [mojo, "build", *self._options.flags(), str(path), "-o", str(partial)]
+            with self._job_slot():
                 result = self._processes.run(command, cwd=self._options.root)
-                if result.returncode != 0:
-                    shutil.rmtree(binary.parent)
-                    output = (result.stderr + result.stdout).strip()
-                    raise BuildError(output or f"mojo build exited with code {result.returncode}")
-                # An edit made during the build would leave a binary filed under sources it wasn't
-                # built from, and a later run would trust it.
-                if self._fingerprint(path, toolchain) == fingerprint:
-                    partial.replace(binary)
-                    _prune(file_dir)
-                    return binary
+            if result.returncode != 0:
                 shutil.rmtree(binary.parent)
+                output = (result.stderr + result.stdout).strip()
+                raise BuildError(output or f"mojo build exited with code {result.returncode}")
+            # An edit made during the build would leave a binary filed under sources it wasn't
+            # built from, and a later run would trust it.
+            if self._fingerprint(path, toolchain) == fingerprint:
+                partial.replace(binary)
+                _prune(file_dir)
+                return binary
+            shutil.rmtree(binary.parent)
         raise BuildError(f"{path.name} or something it imports kept changing while it was being built")
+
+    @contextmanager
+    def _job_slot(self) -> Iterator[None]:
+        """Waits for one of the `jobs` lock files that stand for builds allowed to run at once.
+
+        The system releases a lock when its process ends, so a killed worker can't lose a slot.
+        """
+        slots = self._cache_dir / "slots"
+        slots.mkdir(exist_ok=True)
+        while not self._processes.closed:
+            for number in range(self._jobs):
+                with (slots / str(number)).open("w") as slot:
+                    try:
+                        fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        continue
+                    yield
+                    return
+            time.sleep(_SLOT_POLL_SECONDS)
+        raise BuildError("the test session ended before this file was built")
 
     def _find_toolchain(self) -> tuple[str, str]:
         """Finds `mojo` and describes everything outside the project that affects a build."""
@@ -214,8 +262,12 @@ def _prune(file_dir: Path) -> None:
 
 
 @contextmanager
-def _locked(path: Path) -> Iterator[None]:
-    """Keeps other pytest-xdist workers, and other sessions, from building the same file."""
+def _locked(path: Path, wait: bool = True) -> Iterator[None]:
+    """Holds a lock that excludes other threads, pytest-xdist workers, and pytest sessions.
+
+    Raises:
+        BlockingIOError: If something else holds the lock and `wait` is False.
+    """
     with path.open("w") as file:
-        fcntl.flock(file, fcntl.LOCK_EX)
+        fcntl.flock(file, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield

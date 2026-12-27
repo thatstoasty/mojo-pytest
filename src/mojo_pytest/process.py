@@ -61,6 +61,10 @@ class ProcessRunner:
             with self._lock:
                 self._live.discard(process)
 
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
     def close(self) -> None:
         """Kills everything still running and refuses to start more."""
         with self._lock:

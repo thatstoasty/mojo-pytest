@@ -74,7 +74,7 @@ Set these in your pytest configuration:
 | `mojo_defines` | `ASSERT=all` | Defines (`-D`); setting this replaces the default |
 | `mojo_build_args` | | Extra arguments for `mojo build` |
 | `mojo_executable` | `mojo` | The Mojo executable |
-| `mojo_jobs` | CPU count, at most 4 | Files to build at once (or `--mojo-jobs N`) |
+| `mojo_jobs` | CPU count, at most 4 | Files to build at once, across all xdist workers (or `--mojo-jobs N`) |
 | `mojo_timeout` | `0` (no limit) | Seconds each test may run (or `--mojo-timeout SECONDS`) |
 
 ```toml
@@ -89,13 +89,13 @@ pytest fixtures and `parametrize` don't apply to Mojo tests.
 
 ### Running in parallel
 
-With [pytest-xdist](https://pytest-xdist.readthedocs.io), group tests by file so that workers don't wait for each other's builds:
+Mojo tests work with [pytest-xdist](https://pytest-xdist.readthedocs.io):
 
 ```bash
-pytest -n 4 --dist loadfile
+pytest -n 4
 ```
 
-Each worker then builds the files it is given, so `-n` sets the number of builds at once and `mojo_jobs` has no effect.
+The workers share the building: each file is built once, and `mojo_jobs` limits how many build at once across all of them. This saves the most time when the binaries are already cached; otherwise compiling takes most of the run, and plain `pytest` already does that in parallel.
 
 ## Development
 

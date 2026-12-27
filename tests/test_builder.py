@@ -1,5 +1,6 @@
 """Cache behavior, checked with a stand-in for `mojo` that records each build."""
 
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -37,9 +38,12 @@ class Project:
         return path
 
     def build(self, **options):
-        """Builds with a new `Builder`, as a new pytest session would."""
+        return self.builder(**options).build(self.test)
+
+    def builder(self, jobs=4, **options):
+        """Makes a new `Builder`, as a new pytest session would."""
         options = BuildOptions(root=self.root, mojo=str(self.root / "fake-mojo"), **options)
-        return Builder(options, self.root / "cache", ProcessRunner()).build(self.test)
+        return Builder(options, self.root / "cache", ProcessRunner(), jobs)
 
     @property
     def builds(self):
@@ -150,3 +154,31 @@ def test_simultaneous_sessions_build_a_file_once(project):
         binaries = set(pool.map(lambda _: project.build(), range(4)))
     assert len(binaries) == 1
     assert project.builds == 1
+
+
+def test_a_file_being_built_elsewhere_is_left_alone(project):
+    project.write("during_build", f'touch "{project.root}/started"; sleep 1\n')
+    with ThreadPoolExecutor(1) as pool:
+        build = pool.submit(project.build)
+        while not (project.root / "started").exists():
+            time.sleep(0.01)
+        assert project.builder().build_unless_busy(project.test) is None
+        binary = build.result()
+    assert project.builder().build_unless_busy(project.test) == binary
+    assert project.builds == 1
+
+
+def test_builders_sharing_a_cache_share_the_job_limit(project):
+    running = project.root / "running"
+    running.mkdir()
+    # Each build records how many were running, itself included, while it ran.
+    project.write(
+        "during_build",
+        f'touch "{running}/$$"; sleep 0.2; ls "{running}" | wc -l >> "{project.root}/counts"; rm "{running}/$$"\n',
+    )
+    files = [project.write(f"test/test_{i}.mojo", "") for i in range(6)]
+    with ThreadPoolExecutor(6) as pool:
+        list(pool.map(lambda file: project.builder(jobs=2).build(file), files))
+    counts = [int(line) for line in (project.root / "counts").read_text().split()]
+    assert len(counts) == 6
+    assert max(counts) == 2

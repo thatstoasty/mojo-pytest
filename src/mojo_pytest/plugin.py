@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 import tempfile
@@ -60,16 +61,17 @@ def pytest_runtestloop(session: pytest.Session) -> None:
     config = session.config
     if config.option.collectonly or (session.testsfailed and not config.option.continue_on_collection_errors):
         return
-    # xdist workers don't know yet which tests they'll get, so they build files as they reach them.
-    if hasattr(config, "workerinput"):
-        return
     items = [item for item in session.items if isinstance(item, MojoItem) and not item.get_closest_marker("skip")]
     config.stash[_SESSION].start_builds(item.path for item in items)
 
 
 @pytest.hookimpl(tryfirst=True)
-def pytest_sessionfinish(session: pytest.Session) -> None:
-    session.config.stash[_SESSION].close()
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    config = session.config
+    # An xdist worker that runs out of tests may be building a file another worker is waiting for.
+    # With -x the whole run may be stopping, which a worker can't tell, so don't hold it up.
+    stopping = exitstatus == pytest.ExitCode.INTERRUPTED or config.option.maxfail
+    config.stash[_SESSION].close(finish_builds=hasattr(config, "workerinput") and not stopping)
 
 
 class MojoSession:
@@ -80,22 +82,38 @@ class MojoSession:
         self.root = config.rootpath
         self.timeout = _option(config, "mojo_timeout") or None
         self._config = config
-        self._pool = ThreadPoolExecutor(max(1, _option(config, "mojo_jobs")), thread_name_prefix="mojo-build")
-        self._builds: dict[Path, Future[Path]] = {}
+        self._jobs = max(1, _option(config, "mojo_jobs"))
+        # Every xdist worker builds ahead, and `Builder` limits them to `mojo_jobs` between them.
+        workers = getattr(config, "workerinput", {}).get("workercount", 1)
+        self._pool = ThreadPoolExecutor(math.ceil(self._jobs / workers), thread_name_prefix="mojo-build")
+        self._builds: dict[Path, Future[Path | None]] = {}
         self._builder: Builder | None = None
         self._temporary_cache: tempfile.TemporaryDirectory[str] | None = None
 
     def start_builds(self, paths: Iterable[Path]) -> None:
+        """Builds `paths` in the background, leaving out any that another worker is building."""
         for path in paths:
             if path not in self._builds:
-                self._builds[path] = self._pool.submit(self._get_builder().build, path)
+                self._builds[path] = self._pool.submit(self._get_builder().build_unless_busy, path)
 
     def binary(self, path: Path) -> Path:
         """Waits for `path` to be built; raises `BuildError` if it can't be."""
-        self.start_builds([path])
-        return self._builds[path].result()
+        build = self._builds.get(path)
+        # A build that's still queued is cancelled and done here instead, ahead of the queue.
+        binary = None if build is None or build.cancel() else build.result()
+        if binary is None:
+            build = self._builds[path] = Future()
+            try:
+                binary = self._get_builder().build(path)
+                build.set_result(binary)
+            except BuildError as error:
+                build.set_exception(error)
+                raise
+        return binary
 
-    def close(self) -> None:
+    def close(self, finish_builds: bool = False) -> None:
+        if finish_builds:
+            self._pool.shutdown(cancel_futures=True)
         self.processes.close()
         self._pool.shutdown(cancel_futures=True)
         if self._temporary_cache:
@@ -110,7 +128,7 @@ class MojoSession:
                 defines=tuple(self._config.getini("mojo_defines")),
                 extra_args=tuple(self._config.getini("mojo_build_args")),
             )
-            self._builder = Builder(options, self._cache_dir(), self.processes)
+            self._builder = Builder(options, self._cache_dir(), self.processes, self._jobs)
         return self._builder
 
     def _cache_dir(self) -> Path:
