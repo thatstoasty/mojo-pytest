@@ -24,18 +24,18 @@ _________________________________ test_divide __________________________________
 
 It needs Python 3.10+, pytest 8.4+, and `mojo` on `PATH` or in the same environment as Python. It is developed against Mojo 1.3, on macOS and Linux only (Mojo has no native Windows support).
 
-It isn't on PyPI yet, so install it from GitHub. These install version 0.1.0; leave out the tag (`@v0.1.0`, `--tag v0.1.0` or `tag = "v0.1.0"`) to get the latest commit.
+It isn't on PyPI yet, so install it from GitHub. These install version 0.2.0; leave out the tag (`@v0.2.0`, `--tag v0.2.0` or `tag = "v0.2.0"`) to get the latest commit.
 
 With pip:
 
 ```bash
-pip install git+https://github.com/thatstoasty/mojo-pytest@v0.1.0
+pip install git+https://github.com/thatstoasty/mojo-pytest@v0.2.0
 ```
 
 With [uv](https://docs.astral.sh/uv/), as a development dependency:
 
 ```bash
-uv add --dev git+https://github.com/thatstoasty/mojo-pytest --tag v0.1.0
+uv add --dev git+https://github.com/thatstoasty/mojo-pytest --tag v0.2.0
 ```
 
 With [pixi](https://pixi.sh), in `pixi.toml`:
@@ -45,13 +45,13 @@ With [pixi](https://pixi.sh), in `pixi.toml`:
 python = ">=3.10"
 
 [pypi-dependencies]
-mojo-pytest = { git = "https://github.com/thatstoasty/mojo-pytest", tag = "v0.1.0" }
+mojo-pytest = { git = "https://github.com/thatstoasty/mojo-pytest", tag = "v0.2.0" }
 ```
 
 or from the command line, in a project that already has Python:
 
 ```bash
-pixi add --pypi "mojo-pytest @ git+https://github.com/thatstoasty/mojo-pytest@v0.1.0"
+pixi add --pypi "mojo-pytest @ git+https://github.com/thatstoasty/mojo-pytest@v0.2.0"
 ```
 
 Pixi can also build it as a conda package, which needs pixi's `pixi-build` preview feature:
@@ -61,8 +61,37 @@ Pixi can also build it as a conda package, which needs pixi's `pixi-build` previ
 preview = ["pixi-build"]
 
 [dependencies]
-mojo-pytest = { git = "https://github.com/thatstoasty/mojo-pytest", tag = "v0.1.0" }
+mojo-pytest = { git = "https://github.com/thatstoasty/mojo-pytest", tag = "v0.2.0" }
 ```
+
+### Extras
+
+Two optional extras install what these features need:
+
+| Extra | For |
+| --- | --- |
+| `xdist` | [Running in parallel](#running-in-parallel), with pytest-xdist |
+| `coverage` | [Coverage](#coverage). The conda package also brings in the LLVM tools; the Python package can only bring in pytest-cov |
+
+In `pixi.toml`, for either kind of package, add them to the `mojo-pytest` entry:
+
+```toml
+mojo-pytest = { git = "https://github.com/thatstoasty/mojo-pytest", tag = "v0.2.0", extras = ["coverage", "xdist"] }
+```
+
+With pip:
+
+```bash
+pip install "mojo-pytest[coverage,xdist] @ git+https://github.com/thatstoasty/mojo-pytest@v0.2.0"
+```
+
+With uv:
+
+```bash
+uv add --dev "mojo-pytest[coverage,xdist] @ git+https://github.com/thatstoasty/mojo-pytest" --tag v0.2.0
+```
+
+### From a checkout
 
 To work from a checkout, use `pip install -e path/to/mojo-pytest`, or `mojo-pytest = { path = "path/to/mojo-pytest", editable = true }` under pixi's `[pypi-dependencies]`.
 
@@ -121,7 +150,7 @@ pytest fixtures and `parametrize` don't apply to Mojo tests.
 
 ### Running in parallel
 
-Mojo tests work with [pytest-xdist](https://pytest-xdist.readthedocs.io):
+Mojo tests work with [pytest-xdist](https://pytest-xdist.readthedocs.io), which the `xdist` [extra](#extras) installs:
 
 ```bash
 pytest -n 4
@@ -141,15 +170,27 @@ src/report/__init__.py        8      0   100%
 src/stats/__init__.mojo      23      8    65%   45-50, 67-69
 ```
 
-It needs pytest-cov 7.1+, Mojo from conda or pixi, and `clang` and `llvm-cov` on `PATH`. For Mojo 1.3 they must be from LLVM 23. In a pixi project:
+It needs pytest-cov 7.1+, Mojo from conda or pixi, and `clang` and `llvm-cov` on `PATH`. For Mojo 1.3 they must be from LLVM 23. The conda package's `coverage` extra brings in everything but Mojo:
+
+```toml
+[workspace]
+preview = ["pixi-build"]
+
+[dependencies]
+mojo-pytest = { git = "https://github.com/thatstoasty/mojo-pytest", tag = "v0.2.0", extras = ["coverage"] }
+```
+
+The Python package has a `coverage` extra too, but it can only bring in pytest-cov. If you install mojo-pytest from `[pypi-dependencies]`, add the rest yourself:
 
 ```toml
 [dependencies]
-pytest-cov = ">=7.1"
 clang = ">=23.1.6,<24"
 compiler-rt = ">=23.1.6,<24"
 llvm-tools = ">=23.1.6,<24"
 # On Linux also sysroot_linux-64 or sysroot_linux-aarch64, ">=2.34"
+
+[pypi-dependencies]
+mojo-pytest = { git = "https://github.com/thatstoasty/mojo-pytest", tag = "v0.2.0", extras = ["coverage"] }
 ```
 
 Then turn it on, and tell coverage.py about it:
