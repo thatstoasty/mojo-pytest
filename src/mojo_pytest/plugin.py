@@ -12,15 +12,17 @@ import tempfile
 from collections.abc import Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import nullcontext
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 
 from mojo_pytest.builder import SOURCE_SUFFIXES, Builder, BuildError, BuildOptions
+from mojo_pytest.cabi import CAbi, CAbiError, Declaration, check, find_declarations, generator_source
 from mojo_pytest.markdown import MARKDOWN_SUFFIXES, Example, find_examples
 from mojo_pytest.process import ProcessRunner
-from mojo_pytest.report import Outcome, read_result, read_script_result, without_report
+from mojo_pytest.report import Outcome, TestResult, read_result, read_script_result, without_report
 from mojo_pytest.scanner import scan
 
 if TYPE_CHECKING:
@@ -49,6 +51,10 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addini("mojo_defines", "defines (-D) for mojo build", "args", ["ASSERT=all"])
     parser.addini("mojo_build_args", "extra arguments for mojo build", "args", [])
     parser.addini("mojo_executable", "the mojo executable", "string", "mojo")
+    parser.addini("mojo_cc", "the C compiler for C ABI checks (default: $CC, or cc)", "string", "")
+    parser.addini(
+        "mojo_c_include", "directories of C headers for C ABI checks (default: $CONDA_PREFIX/include)", "args", []
+    )
     parser.addini("mojo_jobs", "Mojo files to build at once", "int", min(os.cpu_count() or 1, 4))
     parser.addini("mojo_timeout", "seconds a Mojo test may run; 0 means no limit", "float", 0.0)
     parser.addini("mojo_coverage", "include Mojo in pytest-cov's reports (experimental)", "bool", False)
@@ -78,6 +84,10 @@ def pytest_collect_file(file_path: Path, parent: pytest.Collector) -> MojoFile |
     return kind.from_parent(parent, path=file_path) if wanted else None
 
 
+def pytest_pycollect_makeitem(collector: pytest.Collector, name: str, obj: object) -> CAbiChecks | None:
+    return CAbiChecks.from_parent(collector, name=name, spec=obj) if isinstance(obj, CAbi) else None
+
+
 # The innermost wrapper, so that it finishes before pytest-cov's, which makes the report.
 @pytest.hookimpl(wrapper=True, trylast=True)
 def pytest_runtestloop(session: pytest.Session) -> Iterator[None]:
@@ -85,8 +95,12 @@ def pytest_runtestloop(session: pytest.Session) -> Iterator[None]:
     if config.option.collectonly or (session.testsfailed and not config.option.continue_on_collection_errors):
         return (yield)
     mojo = config.stash[_SESSION]
-    items = [item for item in session.items if isinstance(item, MojoItem) and not item.get_closest_marker("skip")]
-    mojo.start_builds(item.source for item in items)
+    items = [item for item in session.items if isinstance(item, (MojoItem, CAbiItem))]
+    # Many items can share a source, so each is only asked for once.
+    owners = dict.fromkeys(
+        item.parent if isinstance(item, CAbiItem) else item for item in items if not item.get_closest_marker("skip")
+    )
+    mojo.start_builds(owner.source for owner in owners)
     try:
         return (yield)
     finally:
@@ -129,7 +143,8 @@ class MojoSession:
         workers = getattr(config, "workerinput", {}).get("workercount", 1)
         self._pool = ThreadPoolExecutor(math.ceil(self._jobs / workers), thread_name_prefix="mojo-build")
         self._builds: dict[Path, Future[Path | None]] = {}
-        self._builder: Builder | None = None
+        self._builders: dict[bool, Builder] = {}
+        self._generators: set[Path] = set()
         self._temporary_cache: tempfile.TemporaryDirectory[str] | None = None
         self._cache: Path | None = None
 
@@ -137,7 +152,7 @@ class MojoSession:
         """Builds `paths` in the background, leaving out any that another worker is building."""
         for path in paths:
             if path not in self._builds:
-                self._builds[path] = self._pool.submit(self._get_builder().build_unless_busy, path)
+                self._builds[path] = self._pool.submit(self._builder_for(path).build_unless_busy, path)
 
     def binary(self, path: Path) -> Path:
         """Waits for `path` to be built; raises `BuildError` if it can't be."""
@@ -147,7 +162,7 @@ class MojoSession:
         if binary is None:
             build = self._builds[path] = Future()
             try:
-                binary = self._get_builder().build(path)
+                binary = self._builder_for(path).build(path)
                 build.set_result(binary)
             except BuildError as error:
                 build.set_exception(error)
@@ -156,16 +171,40 @@ class MojoSession:
 
     def write_example(self, document: Path, example: Example) -> Path:
         """Puts an example in a file of its own, always the same one, and returns it."""
-        key = hashlib.sha256(f"{document}::{example.name}".encode()).hexdigest()[:16]
         # The prefix keeps the name from hiding a package that the example imports.
-        file = self._cache_dir() / "examples" / f"example_{key}.mojo"
-        if not file.is_file() or file.read_text(encoding="utf-8") != example.code:
+        return self._write_source("example", f"{document}::{example.name}", example.code)
+
+    def write_generator(self, nodeid: str, code: str) -> Path:
+        """Like `write_example`, for a program that isn't a test, so its coverage isn't measured."""
+        file = self._write_source("cabi", nodeid, code)
+        self._generators.add(file)
+        return file
+
+    def _write_source(self, kind: str, identity: str, code: str) -> Path:
+        key = hashlib.sha256(identity.encode()).hexdigest()[:16]
+        file = self._cache_dir() / f"{kind}s" / f"{kind}_{key}.mojo"
+        if not file.is_file() or file.read_text(encoding="utf-8") != code:
             file.parent.mkdir(exist_ok=True)
             # Replaced in one step, because another xdist worker may be reading it.
             partial = file.with_suffix(f".{os.getpid()}")
-            partial.write_text(example.code, encoding="utf-8")
+            partial.write_text(code, encoding="utf-8")
             partial.replace(file)
         return file
+
+    def include_dirs(self) -> list[Path]:
+        return self._build_options().include_dirs()
+
+    def check_c_abi(self, spec: CAbi, declarations: list[Declaration], generator: Path) -> dict[str, TestResult]:
+        """Raises `BuildError` or `CAbiError` if the declarations can't be checked at all."""
+        completed = self.processes.run([self.binary(generator)], cwd=self.root, timeout=self.timeout)
+        result = read_script_result(completed, self.timeout)
+        if result.outcome is not Outcome.PASSED:
+            raise CAbiError(f"the program that reads the Mojo declarations failed:\n{result.message}")
+        cc = shlex.split(self._config.getini("mojo_cc") or os.environ.get("CC", "")) or ["cc"]
+        include = [self.root / path for path in self._config.getini("mojo_c_include")]
+        if not include and (prefix := os.environ.get("CONDA_PREFIX")):
+            include = [Path(prefix) / "include"]
+        return check(spec, declarations, completed.stdout, self.processes, cc, include, self.root)
 
     def close(self, finish_builds: bool = False) -> None:
         if finish_builds:
@@ -175,18 +214,23 @@ class MojoSession:
         if self._temporary_cache:
             self._temporary_cache.cleanup()
 
-    def _get_builder(self) -> Builder:
-        if self._builder is None:
-            options = BuildOptions(
-                root=self.root,
-                mojo=self._config.getini("mojo_executable"),
-                include=tuple(self._config.getini("mojo_include")),
-                defines=tuple(self._config.getini("mojo_defines")),
-                extra_args=self._build_args,
+    def _build_options(self) -> BuildOptions:
+        return BuildOptions(
+            root=self.root,
+            mojo=self._config.getini("mojo_executable"),
+            include=tuple(self._config.getini("mojo_include")),
+            defines=tuple(self._config.getini("mojo_defines")),
+            extra_args=self._build_args,
+        )
+
+    def _builder_for(self, path: Path) -> Builder:
+        measured = self.recorder is not None and path not in self._generators
+        if measured not in self._builders:
+            compiler = self.recorder.compiler if self.recorder and measured else None
+            self._builders[measured] = Builder(
+                self._build_options(), self._cache_dir(), self.processes, self._jobs, compiler
             )
-            compiler = self.recorder.compiler if self.recorder else None
-            self._builder = Builder(options, self._cache_dir(), self.processes, self._jobs, compiler)
-        return self._builder
+        return self._builders[measured]
 
     def _cache_dir(self) -> Path:
         if self._cache is None:
@@ -344,3 +388,68 @@ class MojoExample(MojoItem):
         return re.sub(
             rf"{re.escape(str(self.source))}:(\d+)", lambda match: f"{self.path}:{int(match[1]) + first}", text
         )
+
+
+class CAbiChecks(pytest.Collector):
+    """A `CAbi` in a Python test file, whose declarations are tests."""
+
+    def __init__(self, *, spec: CAbi, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._spec = spec
+        self._mojo = self.config.stash[_SESSION]
+        self._declarations: list[Declaration] = []
+        self._results: dict[str, TestResult] | None = None
+        self._error: str | None = None
+
+    def collect(self) -> Iterator[CAbiItem]:
+        try:
+            self._declarations = find_declarations(self._spec, self._mojo.root, self._mojo.include_dirs())
+        except CAbiError as error:
+            raise self.CollectError(f"{self.name}: {error}") from error
+        for declaration in self._declarations:
+            yield CAbiItem.from_parent(self, name=declaration.name)
+
+    @cached_property
+    def source(self) -> Path:
+        """The program to build, which prints what Mojo makes of the declarations."""
+        return self._mojo.write_generator(self.nodeid, generator_source(self._declarations))
+
+    def result(self, name: str) -> TestResult:
+        """Checks every declaration the first time, because one run of each compiler covers them all."""
+        if self._error:
+            pytest.fail(f"{self.name} could not be checked (the reason is with its first error)", pytrace=False)
+        if self._results is None:
+            try:
+                self._results = self._mojo.check_c_abi(self._spec, self._declarations, self.source)
+            except (BuildError, CAbiError) as error:
+                self._error = str(error)
+            if self._error:
+                pytest.fail(f"{self.name} could not be checked\n{self._error}", pytrace=False)
+        return self._results[name]
+
+
+class CAbiItem(pytest.Item):
+    """One constant or struct, compared with the C headers."""
+
+    parent: CAbiChecks
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.add_marker("mojo")
+
+    def setup(self) -> None:
+        self._result = self.parent.result(self.name)
+
+    def runtest(self) -> None:
+        if self._result.outcome is Outcome.FAILED:
+            raise MojoFailure(self._result.message)
+        if self._result.outcome is Outcome.SKIPPED:
+            raise pytest.skip.Exception(self._result.message, _use_item_location=True)
+
+    def repr_failure(self, excinfo, style=None):
+        if isinstance(excinfo.value, MojoFailure):
+            return str(excinfo.value)
+        return super().repr_failure(excinfo, style)
+
+    def reportinfo(self) -> tuple[Path, int, str]:
+        return self.path, 0, f"{self.parent.name}.{self.name}"

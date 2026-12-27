@@ -141,6 +141,57 @@ Words after `mojo` change what happens to a block, and GitHub still highlights i
 
 A block without a `main()` fails unless it is marked `snippet`.
 
+### C ABI checks
+
+If your project declares C constants and structs in Mojo, the plugin can check them against the C headers. Describe them in a Python test file, such as `test_cabi.py`:
+
+```python
+from mojo_pytest.cabi import CAbi
+
+sqlite3 = CAbi(
+    sources="slight/sqlite3/*.mojo",
+    headers=["sqlite3.h"],
+    constants=r"SQLITE_\w+",
+    ignore={"SQLITE_LINK_STATIC"},
+    structs={"sqlite3_vtab": "sqlite3_vtab", "index_orderby": "struct sqlite3_index_orderby"},
+    missing="skip",
+)
+```
+
+Each constant and struct is then a test:
+
+```console
+$ pytest -v test_cabi.py
+test_cabi.py::sqlite3::SQLITE_OK PASSED                                  [ 25%]
+test_cabi.py::sqlite3::SQLITE_BUSY FAILED                                [ 50%]
+test_cabi.py::sqlite3::sqlite3_vtab PASSED                               [ 75%]
+test_cabi.py::sqlite3::index_orderby PASSED                              [100%]
+
+=================================== FAILURES ===================================
+_____________________________ sqlite3.SQLITE_BUSY ______________________________
+SQLITE_BUSY is 6 in Mojo, but 5 in C
+
+/project/slight/sqlite3/result.mojo:17: SQLITE_BUSY doesn't match sqlite3.h
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `sources` | Patterns for the Mojo files with the declarations, relative to pytest's root directory |
+| `headers` | The C headers to include, in order |
+| `constants` | A regular expression for the whole names of the module-level `comptime` constants to check. They must be integers |
+| `structs` | The structs to check: the Mojo name, and the C type. Their size, alignment, and the offset and size of each field must match |
+| `ignore` | Names that `constants` matches but that shouldn't be checked |
+| `cflags` | A list of extra arguments for the C compiler, such as `-D` options the headers need |
+| `missing` | `"fail"` (the default) or `"skip"`, for constants the headers don't declare. A missing struct always fails |
+
+It needs a C compiler, Clang or GCC, but doesn't link or load the C library. The headers are looked for in `$CONDA_PREFIX/include`, or in `mojo_c_include` if that is set, and then where the compiler looks by default.
+
+Its limits:
+
+- Constants and struct fields must have the same names in Mojo and C.
+- Bitfields, structs with parameters, and function signatures can't be checked.
+- Only the structs you list are checked, so remember to add new ones.
+
 ### Cached binaries
 
 Binaries are kept in pytest's cache directory and reused until the test file, a project file it imports, the build flags, or the Mojo installation changes. `pytest --cache-clear` rebuilds everything. Compiler warnings from successful builds aren't shown.
@@ -157,6 +208,8 @@ Set these in your pytest configuration:
 | `mojo_defines` | `ASSERT=all` | Defines (`-D`); setting this replaces the default |
 | `mojo_build_args` | | Extra arguments for `mojo build` (`--mojo-build-args ARGS` adds more) |
 | `mojo_executable` | `mojo` | The Mojo executable |
+| `mojo_cc` | `$CC`, or `cc` | The C compiler for [C ABI checks](#c-abi-checks) |
+| `mojo_c_include` | `$CONDA_PREFIX/include` | Directories of C headers for C ABI checks, relative to pytest's root directory; setting this replaces the default |
 | `mojo_jobs` | CPU count, at most 4 | Files to build at once, across all xdist workers (or `--mojo-jobs N`) |
 | `mojo_timeout` | `0` (no limit) | Seconds each test may run (or `--mojo-timeout SECONDS`) |
 | `mojo_coverage` | `false` | Experimental: include Mojo in pytest-cov's reports; see [Coverage](#coverage) |
