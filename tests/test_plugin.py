@@ -114,7 +114,9 @@ def test_build_errors_and_scripts(pytester):
     result = pytester.runpytest_subprocess("--continue-on-collection-errors")
     result.assert_outcomes(passed=1, failed=1, errors=3)
     output = result.stdout.str()
-    assert output.count("error: cannot implicitly convert") == 1
+    # The summary at the end repeats whole messages when pytest runs in CI.
+    reports = output.partition("short test summary info")[0]
+    assert reports.count("error: cannot implicitly convert") == 1
     assert "the compiler's output is with this file's first error" in output
     assert "test_no_main.mojo has test functions but no main()" in output
     assert "script failed" in output
