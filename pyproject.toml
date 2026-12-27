@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mojo-pytest"
+version = "0.1.0"
+description = "A pytest plugin that collects and runs Mojo TestSuite files."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Mikhail Tavarez" }]
+requires-python = ">=3.10"
+dependencies = ["pytest>=8.4"]
+classifiers = [
+    "Framework :: Pytest",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Testing",
+]
+
+[project.optional-dependencies]
+coverage = ["pytest-cov>=7.1"]
+
+[project.scripts]
+mojo-cov = "mojo_pytest.cli:main"
+
+[project.entry-points.pytest11]
+mojo = "mojo_pytest.plugin"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mojo_pytest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

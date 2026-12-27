@@ -1,0 +1,6 @@
+.pixi/
+.pytest_cache/
+__pycache__/
+__mojocache__/
+.hypothesis/
+report.html

@@ -1,0 +1,28 @@
+[workspace]
+name = "mixed"
+version = "0.1.0"
+description = "Python and Mojo code tested together with pytest and mojo-pytest."
+channels = ["https://conda.modular.com/max", "conda-forge"]
+platforms = ["osx-arm64", "linux-64", "linux-aarch64"]
+
+[dependencies]
+mojo = ">=1.3.0,<1.4.0"
+pytest = ">=8.4"
+pytest-xdist = "*"
+# Mojo extension modules need the standard build of Python, not the free-threaded one.
+python-gil = "*"
+hypothesis = ">=6.177.4,<7"
+pytest-benchmark = ">=5.3.1,<6"
+pytest-randomly = ">=5.1.0,<6"
+pytest-html = ">=4.2.0,<5"
+
+[pypi-dependencies]
+# In your own project, point this at wherever you have mojo-pytest.
+mojo-pytest = { path = "../..", editable = true }
+
+[tasks]
+tests = "pytest"
+mojo_tests = "pytest -m mojo"
+python_tests = "pytest -m 'not mojo'"
+benchmarks = "pytest --benchmark-enable --benchmark-only"
+report = "pytest --html=report.html --self-contained-html"
