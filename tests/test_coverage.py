@@ -216,13 +216,14 @@ def test_uncounted_functions():
         "def called():\n    pass\n\n"
         '@inline(.always)\ndef inlined():\n    pass\n\n'
         'def never(\n    x: Int,\n) -> Int:\n    """Docs."""\n\n    return x\n\n'
+        '@always_inline("nodebug")\n@staticmethod\ndef older_spelling():\n    pass\n\n'
         "trait T:\n    def on_its_own_line(self):\n        ...\n    def on_one_line(self): ...\n"
         '    def documented(self):\n        """Docs."""\n\n'
         "struct S:\n    def method(self):\n        def nested():\n            pass\n        nested()\nvar after = 1\n"
     )
-    assert uncounted_lines(source, {1, 2}) == {8, 13, 23, 24, 25, 26}
+    assert uncounted_lines(source, {1, 2}) == {8, 13, 28, 29, 30, 31}
     # A counted line anywhere in a function means that Mojo compiled it.
-    assert uncounted_lines(source, {1, 13, 26}) == {24, 25}
+    assert uncounted_lines(source, {1, 13, 31}) == {29, 30}
 
 
 def test_pragma_excludes_a_line_or_function(tmp_path):

@@ -139,7 +139,7 @@ Its limits:
 - Mojo code that Python tests call, through an extension module, isn't measured. Files that define an extension module are left out of the report.
 - A test that crashes, aborts or times out adds nothing to the report.
 - Mojo doesn't compile functions that nothing calls. They are found in the source instead, and reported as not covered. So are functions that only run at compile time.
-- `@inline(.always)` and `@inline(.nodebug)` functions can't be measured, and are left out.
+- `@inline(.always)`, `@inline(.nodebug)` and `@always_inline` functions can't be measured, and are left out.
 - A few simple lines, such as some `return` statements, aren't counted.
 
 ### With other plugins

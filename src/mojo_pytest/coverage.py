@@ -33,6 +33,7 @@ _PLUGIN_NAME = f"{_CONFIG_NAME}.MojoCoverage"
 _LINES_FILE = ".mojo-coverage.json"
 
 _DEF = re.compile(r"([ \t]*)def[ \t]+\w")
+_INLINED = re.compile(r"\s*@(always_inline\b|inline\(\s*\w*\.(always|nodebug)\b)")
 _EXCLUDED = re.compile(r"#\s*pragma:\s*no\s*cover", re.IGNORECASE)
 _EXTENSION_MODULE = re.compile(r"^def PyInit_", re.MULTILINE)
 
@@ -118,10 +119,11 @@ def _functions(source: str) -> Iterator[_Function]:
         # A trait's method can be only a docstring, or `...` on its own line or the same one.
         has_body = statements not in ([], ["..."]) if signature.endswith(":") else not signature.endswith("...")
 
+        inlined = False
         above = start - 1
-        while above >= 0 and code[above].lstrip().startswith("@") and "inline(" not in code[above]:
+        while above >= 0 and code[above].lstrip().startswith("@"):
+            inlined = inlined or _INLINED.match(code[above]) is not None
             above -= 1
-        inlined = above >= 0 and re.match(r"\s*@inline\(\s*(DebugInfo)?\.(always|nodebug)", code[above]) is not None
         yield _Function(start + 1, frozenset(n + 1 for n in (start, *body)), has_body, inlined)
 
 
