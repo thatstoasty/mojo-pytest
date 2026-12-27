@@ -97,6 +97,10 @@ pytest -n 4
 
 The workers share the building: each file is built once, and `mojo_jobs` limits how many build at once across all of them. This saves the most time when the binaries are already cached; otherwise compiling takes most of the run, and plain `pytest` already does that in parallel.
 
+## Example
+
+[examples/mixed](examples/mixed) is a pixi project with Python code, a Mojo package, and a Python extension module written in Mojo, all tested by one `pytest` run.
+
 ## Development
 
 ```bash
