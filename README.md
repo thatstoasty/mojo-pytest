@@ -64,6 +64,8 @@ preview = ["pixi-build"]
 mojo-pytest = { git = "https://github.com/thatstoasty/mojo-pytest", tag = "v0.1.0" }
 ```
 
+This form can also install what [coverage](#coverage) needs.
+
 To work from a checkout, use `pip install -e path/to/mojo-pytest`, or `mojo-pytest = { path = "path/to/mojo-pytest", editable = true }` under pixi's `[pypi-dependencies]`.
 
 ## How it works
@@ -141,15 +143,27 @@ src/report/__init__.py        8      0   100%
 src/stats/__init__.mojo      23      8    65%   45-50, 67-69
 ```
 
-It needs pytest-cov 7.1+, Mojo from conda or pixi, and `clang` and `llvm-cov` on `PATH`. For Mojo 1.3 they must be from LLVM 23. In a pixi project:
+It needs pytest-cov 7.1+, Mojo from conda or pixi, and `clang` and `llvm-cov` on `PATH`. For Mojo 1.3 they must be from LLVM 23. The conda package's `coverage` extra brings in everything but Mojo:
+
+```toml
+[workspace]
+preview = ["pixi-build"]
+
+[dependencies]
+mojo-pytest = { git = "https://github.com/thatstoasty/mojo-pytest", tag = "v0.1.0", extras = ["coverage"] }
+```
+
+The Python package has a `coverage` extra too, but it can only bring in pytest-cov. If you install mojo-pytest from `[pypi-dependencies]`, add the rest yourself:
 
 ```toml
 [dependencies]
-pytest-cov = ">=7.1"
 clang = ">=23.1.6,<24"
 compiler-rt = ">=23.1.6,<24"
 llvm-tools = ">=23.1.6,<24"
 # On Linux also sysroot_linux-64 or sysroot_linux-aarch64, ">=2.34"
+
+[pypi-dependencies]
+mojo-pytest = { git = "https://github.com/thatstoasty/mojo-pytest", tag = "v0.1.0", extras = ["coverage"] }
 ```
 
 Then turn it on, and tell coverage.py about it:

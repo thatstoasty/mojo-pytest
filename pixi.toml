@@ -37,18 +37,20 @@ hatchling = "*"
 # The same as in pyproject.toml.
 pytest = ">=8.4"
 
-[dependencies]
-mojo-pytest = { path = "." }
-mojo = ">=1.3.0,<1.4.0"
-pytest-xdist = "*"
-# For Mojo coverage. Clang has to understand the LLVM code that this version of Mojo writes.
+# What Mojo coverage needs. Clang has to understand the LLVM code that this version of Mojo writes.
+[package.extra-dependencies.coverage]
 pytest-cov = ">=7.1"
 clang = ">=23.1.6,<24"
 compiler-rt = ">=23.1.6,<24"
 llvm-tools = ">=23.1.6,<24"
 
-[target.linux-64.dependencies]
+[package.extra-dependencies.coverage."if(host_platform == 'linux-64')"]
 sysroot_linux-64 = ">=2.34"
 
-[target.linux-aarch64.dependencies]
+[package.extra-dependencies.coverage."if(host_platform == 'linux-aarch64')"]
 sysroot_linux-aarch64 = ">=2.34"
+
+[dependencies]
+mojo-pytest = { path = ".", extras = ["coverage"] }
+mojo = ">=1.3.0,<1.4.0"
+pytest-xdist = "*"
