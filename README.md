@@ -24,18 +24,47 @@ _________________________________ test_divide __________________________________
 
 It needs Python 3.10+, pytest 8.4+, and `mojo` on `PATH` or in the same environment as Python. It is developed against Mojo 1.3, on macOS and Linux only (Mojo has no native Windows support).
 
-It isn't on PyPI yet, so install it from a checkout:
+It isn't on PyPI yet, so install it from GitHub. These install version 0.1.0; leave out the tag (`@v0.1.0`, `--tag v0.1.0` or `tag = "v0.1.0"`) to get the latest commit.
+
+With pip:
 
 ```bash
-pip install -e path/to/mojo-pytest
+pip install git+https://github.com/thatstoasty/mojo-pytest@v0.1.0
 ```
 
-or, in a pixi project:
+With [uv](https://docs.astral.sh/uv/), as a development dependency:
+
+```bash
+uv add --dev git+https://github.com/thatstoasty/mojo-pytest --tag v0.1.0
+```
+
+With [pixi](https://pixi.sh), in `pixi.toml`:
 
 ```toml
+[dependencies]
+python = ">=3.10"
+
 [pypi-dependencies]
-mojo-pytest = { path = "path/to/mojo-pytest", editable = true }
+mojo-pytest = { git = "https://github.com/thatstoasty/mojo-pytest", tag = "v0.1.0" }
 ```
+
+or from the command line, in a project that already has Python:
+
+```bash
+pixi add --pypi "mojo-pytest @ git+https://github.com/thatstoasty/mojo-pytest@v0.1.0"
+```
+
+Pixi can also build it as a conda package, which needs pixi's `pixi-build` preview feature:
+
+```toml
+[workspace]
+preview = ["pixi-build"]
+
+[dependencies]
+mojo-pytest = { git = "https://github.com/thatstoasty/mojo-pytest", tag = "v0.1.0" }
+```
+
+To work from a checkout, use `pip install -e path/to/mojo-pytest`, or `mojo-pytest = { path = "path/to/mojo-pytest", editable = true }` under pixi's `[pypi-dependencies]`.
 
 ## How it works
 
