@@ -185,13 +185,14 @@ class Recorder:
         self._sources = None if given is None else list(_find_sources(given, import_dirs))
 
     @contextmanager
-    def measure(self, test: str) -> Iterator[dict[str, str]]:
-        """Provides the environment to run `test` in, and records what it ran afterwards."""
+    def measure(self, test: str, ignore: Path | None = None) -> Iterator[dict[str, str]]:
+        """Provides the environment to run `test` in, and records what it ran afterwards, except in `ignore`."""
+        ignore = ignore and ignore.resolve()
         with tempfile.TemporaryDirectory(prefix="mojo-pytest-", ignore_cleanup_errors=True) as directory:
             yield gcov.environment(Path(directory))
             ran: dict[Path, set[int]] = {}
             for file, line, did_run in gcov.read(self._processes, self._tools, Path(directory), self._root):
-                if self._is_measured(file):
+                if file != ignore and self._is_measured(file):
                     self._counted.setdefault(file, set()).add(line)
                     ran.setdefault(file, set()).update([line] if did_run else [])
             # The same name that pytest-cov gives a Python test.

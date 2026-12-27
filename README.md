@@ -24,18 +24,18 @@ _________________________________ test_divide __________________________________
 
 It needs Python 3.10+, pytest 8.4+, and `mojo` on `PATH` or in the same environment as Python. It is developed against Mojo 1.3, on macOS and Linux only (Mojo has no native Windows support).
 
-It isn't on PyPI yet, so install it from GitHub. These install version 0.2.0; leave out the tag (`@v0.2.0`, `--tag v0.2.0` or `tag = "v0.2.0"`) to get the latest commit.
+It isn't on PyPI yet, so install it from GitHub. These install version 0.3.0; leave out the tag (`@v0.3.0`, `--tag v0.3.0` or `tag = "v0.3.0"`) to get the latest commit.
 
 With pip:
 
 ```bash
-pip install git+https://github.com/thatstoasty/mojo-pytest@v0.2.0
+pip install git+https://github.com/thatstoasty/mojo-pytest@v0.3.0
 ```
 
 With [uv](https://docs.astral.sh/uv/), as a development dependency:
 
 ```bash
-uv add --dev git+https://github.com/thatstoasty/mojo-pytest --tag v0.2.0
+uv add --dev git+https://github.com/thatstoasty/mojo-pytest --tag v0.3.0
 ```
 
 With [pixi](https://pixi.sh), in `pixi.toml`:
@@ -45,13 +45,13 @@ With [pixi](https://pixi.sh), in `pixi.toml`:
 python = ">=3.10"
 
 [pypi-dependencies]
-mojo-pytest = { git = "https://github.com/thatstoasty/mojo-pytest", tag = "v0.2.0" }
+mojo-pytest = { git = "https://github.com/thatstoasty/mojo-pytest", tag = "v0.3.0" }
 ```
 
 or from the command line, in a project that already has Python:
 
 ```bash
-pixi add --pypi "mojo-pytest @ git+https://github.com/thatstoasty/mojo-pytest@v0.2.0"
+pixi add --pypi "mojo-pytest @ git+https://github.com/thatstoasty/mojo-pytest@v0.3.0"
 ```
 
 Pixi can also build it as a conda package, which needs pixi's `pixi-build` preview feature:
@@ -61,7 +61,7 @@ Pixi can also build it as a conda package, which needs pixi's `pixi-build` previ
 preview = ["pixi-build"]
 
 [dependencies]
-mojo-pytest = { git = "https://github.com/thatstoasty/mojo-pytest", tag = "v0.2.0" }
+mojo-pytest = { git = "https://github.com/thatstoasty/mojo-pytest", tag = "v0.3.0" }
 ```
 
 ### Extras
@@ -76,19 +76,19 @@ Two optional extras install what these features need:
 In `pixi.toml`, for either kind of package, add them to the `mojo-pytest` entry:
 
 ```toml
-mojo-pytest = { git = "https://github.com/thatstoasty/mojo-pytest", tag = "v0.2.0", extras = ["coverage", "xdist"] }
+mojo-pytest = { git = "https://github.com/thatstoasty/mojo-pytest", tag = "v0.3.0", extras = ["coverage", "xdist"] }
 ```
 
 With pip:
 
 ```bash
-pip install "mojo-pytest[coverage,xdist] @ git+https://github.com/thatstoasty/mojo-pytest@v0.2.0"
+pip install "mojo-pytest[coverage,xdist] @ git+https://github.com/thatstoasty/mojo-pytest@v0.3.0"
 ```
 
 With uv:
 
 ```bash
-uv add --dev "mojo-pytest[coverage,xdist] @ git+https://github.com/thatstoasty/mojo-pytest" --tag v0.2.0
+uv add --dev "mojo-pytest[coverage,xdist] @ git+https://github.com/thatstoasty/mojo-pytest" --tag v0.3.0
 ```
 
 ### From a checkout
@@ -119,6 +119,28 @@ Collection reads the source without compiling it. A file named on the command li
 
 A test that exits with 0 but never reports a result counts as a failure, because it may not have run.
 
+### Examples in Markdown
+
+Complete programs in a README or other Markdown file can be tests too. Name the file on the command line or in `testpaths`, or set `mojo_markdown` to the patterns to look for:
+
+```console
+$ pytest -v README.md
+README.md::quick-start PASSED                                            [ 50%]
+README.md::transactions FAILED                                           [100%]
+```
+
+Each block fenced as `mojo` is built, then run in an empty temporary directory, and passes if it exits with 0. Tests are named after the heading they are under, with `-2`, `-3` and so on when it has several. Errors point to the line in the Markdown file.
+
+Words after `mojo` change what happens to a block, and GitHub still highlights it:
+
+| Fence | Meaning |
+| --- | --- |
+| ` ```mojo ` | Build it and run it |
+| ` ```mojo no_run ` | Only build it, for example because it needs a file or a server |
+| ` ```mojo snippet ` | Not a complete program, so leave it out |
+
+A block without a `main()` fails unless it is marked `snippet`.
+
 ### Cached binaries
 
 Binaries are kept in pytest's cache directory and reused until the test file, a project file it imports, the build flags, or the Mojo installation changes. `pytest --cache-clear` rebuilds everything. Compiler warnings from successful builds aren't shown.
@@ -130,9 +152,10 @@ Set these in your pytest configuration:
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `mojo_files` | `test_*.mojo *_test.mojo` | File name patterns to collect |
+| `mojo_markdown` | | File name patterns of Markdown files whose [examples](#examples-in-markdown) to collect |
 | `mojo_include` | `.` | Import directories (`-I`), relative to pytest's root directory |
 | `mojo_defines` | `ASSERT=all` | Defines (`-D`); setting this replaces the default |
-| `mojo_build_args` | | Extra arguments for `mojo build` |
+| `mojo_build_args` | | Extra arguments for `mojo build` (`--mojo-build-args ARGS` adds more) |
 | `mojo_executable` | `mojo` | The Mojo executable |
 | `mojo_jobs` | CPU count, at most 4 | Files to build at once, across all xdist workers (or `--mojo-jobs N`) |
 | `mojo_timeout` | `0` (no limit) | Seconds each test may run (or `--mojo-timeout SECONDS`) |
@@ -147,6 +170,18 @@ mojo_timeout = "60"
 Tests run with pytest's root directory as their working directory. Mojo tests have a `mojo` marker, so `-m "not mojo"` leaves them out.
 
 pytest fixtures and `parametrize` don't apply to Mojo tests.
+
+### Compiler arguments and static linking
+
+`--mojo-build-args` adds to the settings for one run, so the same tests can also run in another configuration, such as with a library linked statically:
+
+```bash
+pytest --mojo-build-args="-D SQLITE_STATIC -Xlinker build/libsqlite3.a"
+```
+
+Quote it as one argument, with the `=`. It can be given more than once. Relative paths start from pytest's root directory. Each configuration's binaries are cached separately, and a file passed as an argument of its own, like the archive here, is rebuilt against when it changes.
+
+The tests get the same environment as pytest. If your code can also load the library at runtime, make sure that would fail, or a mistake in the static build could go unnoticed.
 
 ### Running in parallel
 
@@ -177,7 +212,7 @@ It needs pytest-cov 7.1+, Mojo from conda or pixi, and `clang` and `llvm-cov` on
 preview = ["pixi-build"]
 
 [dependencies]
-mojo-pytest = { git = "https://github.com/thatstoasty/mojo-pytest", tag = "v0.2.0", extras = ["coverage"] }
+mojo-pytest = { git = "https://github.com/thatstoasty/mojo-pytest", tag = "v0.3.0", extras = ["coverage"] }
 ```
 
 The Python package has a `coverage` extra too, but it can only bring in pytest-cov. If you install mojo-pytest from `[pypi-dependencies]`, add the rest yourself:
@@ -190,7 +225,7 @@ llvm-tools = ">=23.1.6,<24"
 # On Linux also sysroot_linux-64 or sysroot_linux-aarch64, ">=2.34"
 
 [pypi-dependencies]
-mojo-pytest = { git = "https://github.com/thatstoasty/mojo-pytest", tag = "v0.2.0", extras = ["coverage"] }
+mojo-pytest = { git = "https://github.com/thatstoasty/mojo-pytest", tag = "v0.3.0", extras = ["coverage"] }
 ```
 
 Then turn it on, and tell coverage.py about it:
