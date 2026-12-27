@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mojo-pytest"
-version = "0.1.0"
+version = "0.2.0"
 description = "A pytest plugin that collects and runs Mojo TestSuite files."
 readme = "README.md"
 license = "MIT"
@@ -22,6 +22,7 @@ classifiers = [
 
 [project.optional-dependencies]
 coverage = ["pytest-cov>=7.1"]
+xdist = ["pytest-xdist"]
 
 [project.scripts]
 mojo-cov = "mojo_pytest.cli:main"

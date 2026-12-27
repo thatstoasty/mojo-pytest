@@ -1,6 +1,6 @@
 [workspace]
 name = "mojo-pytest"
-version = "0.1.0"
+version = "0.2.0"
 description = "A pytest plugin that collects and runs Mojo TestSuite files."
 authors = ["Mikhail Tavarez <miktavarez@gmail.com>"]
 channels = ["https://conda.modular.com/max", "conda-forge"]
@@ -50,7 +50,9 @@ sysroot_linux-64 = ">=2.34"
 [package.extra-dependencies.coverage."if(host_platform == 'linux-aarch64')"]
 sysroot_linux-aarch64 = ">=2.34"
 
-[dependencies]
-mojo-pytest = { path = ".", extras = ["coverage"] }
-mojo = ">=1.3.0,<1.4.0"
+[package.extra-dependencies.xdist]
 pytest-xdist = "*"
+
+[dependencies]
+mojo-pytest = { path = ".", extras = ["coverage", "xdist"] }
+mojo = ">=1.3.0,<1.4.0"
