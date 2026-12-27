@@ -18,6 +18,8 @@ _________________________________ test_divide __________________________________
 /project/test/test_math.mojo:12: AssertionError
 ```
 
+> NOTE: This project is just an experiment and is mainly AI generated with some manual tweaking. If it works well, I'll spend more time refining the design and code myself!
+
 ## Install
 
 It needs Python 3.10+, pytest 8.4+, and `mojo` on `PATH` or in the same environment as Python. It is developed against Mojo 1.3, on macOS and Linux only (Mojo has no native Windows support).
