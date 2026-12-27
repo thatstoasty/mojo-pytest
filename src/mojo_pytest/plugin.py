@@ -8,7 +8,9 @@ import sys
 import tempfile
 from collections.abc import Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -16,6 +18,9 @@ from mojo_pytest.builder import SOURCE_SUFFIXES, Builder, BuildError, BuildOptio
 from mojo_pytest.process import ProcessRunner
 from mojo_pytest.report import Outcome, read_result, read_script_result, without_report
 from mojo_pytest.scanner import scan
+
+if TYPE_CHECKING:
+    from mojo_pytest.coverage import Recorder
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -34,6 +39,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addini("mojo_executable", "the mojo executable", "string", "mojo")
     parser.addini("mojo_jobs", "Mojo files to build at once", "int", min(os.cpu_count() or 1, 4))
     parser.addini("mojo_timeout", "seconds a Mojo test may run; 0 means no limit", "float", 0.0)
+    parser.addini("mojo_coverage", "include Mojo in pytest-cov's reports (experimental)", "bool", False)
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -56,13 +62,20 @@ def pytest_collect_file(file_path: Path, parent: pytest.Collector) -> MojoFile |
     return MojoFile.from_parent(parent, path=file_path) if wanted else None
 
 
-@pytest.hookimpl(tryfirst=True)
-def pytest_runtestloop(session: pytest.Session) -> None:
+# The innermost wrapper, so that it finishes before pytest-cov's, which makes the report.
+@pytest.hookimpl(wrapper=True, trylast=True)
+def pytest_runtestloop(session: pytest.Session) -> Iterator[None]:
     config = session.config
     if config.option.collectonly or (session.testsfailed and not config.option.continue_on_collection_errors):
-        return
+        return (yield)
+    mojo = config.stash[_SESSION]
     items = [item for item in session.items if isinstance(item, MojoItem) and not item.get_closest_marker("skip")]
-    config.stash[_SESSION].start_builds(item.path for item in items)
+    mojo.start_builds(item.path for item in items)
+    try:
+        return (yield)
+    finally:
+        if mojo.recorder:
+            mojo.recorder.finish()
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -81,6 +94,14 @@ class MojoSession:
         self.processes = ProcessRunner()
         self.root = config.rootpath
         self.timeout = _option(config, "mojo_timeout") or None
+        self.recorder: Recorder | None = None
+        if config.getini("mojo_coverage"):
+            # Imported here because it needs coverage.py, which is optional.
+            try:
+                from mojo_pytest import coverage
+            except ImportError as error:
+                raise pytest.UsageError(f"mojo_coverage needs pytest-cov: {error}") from error
+            self.recorder = coverage.start(config, self.processes)
         self._config = config
         self._jobs = max(1, _option(config, "mojo_jobs"))
         # Every xdist worker builds ahead, and `Builder` limits them to `mojo_jobs` between them.
@@ -127,6 +148,7 @@ class MojoSession:
                 include=tuple(self._config.getini("mojo_include")),
                 defines=tuple(self._config.getini("mojo_defines")),
                 extra_args=tuple(self._config.getini("mojo_build_args")),
+                coverage=self.recorder.tools if self.recorder else None,
             )
             self._builder = Builder(options, self._cache_dir(), self.processes, self._jobs)
         return self._builder
@@ -198,7 +220,9 @@ class MojoItem(pytest.Item):
 
     def runtest(self) -> None:
         command = [self._binary] if self._is_script else [self._binary, "--only", self.name]
-        completed = self._mojo.processes.run(command, cwd=self._mojo.root, timeout=self._mojo.timeout)
+        recorder = self._mojo.recorder
+        with recorder.measure(self.nodeid) if recorder else nullcontext() as env:
+            completed = self._mojo.processes.run(command, cwd=self._mojo.root, timeout=self._mojo.timeout, env=env)
         # Printing it here puts it through pytest's own capturing, so -s, -rP and JUnit XML work.
         sys.stdout.write(completed.stdout if self._is_script else without_report(completed.stdout))
         sys.stderr.write(without_report(completed.stderr))

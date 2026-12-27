@@ -20,6 +20,9 @@ classifiers = [
     "Topic :: Software Development :: Testing",
 ]
 
+[project.optional-dependencies]
+coverage = ["pytest-cov>=7.1"]
+
 [project.entry-points.pytest11]
 mojo = "mojo_pytest.plugin"
 
@@ -36,6 +39,17 @@ platforms = ["osx-arm64", "linux-64", "linux-aarch64"]
 [tool.pixi.dependencies]
 mojo = ">=1.3.0,<1.4.0"
 pytest-xdist = "*"
+# For Mojo coverage. Clang has to understand the LLVM code that this version of Mojo writes.
+pytest-cov = ">=7.1"
+clang = ">=23.1.6,<24"
+compiler-rt = ">=23.1.6,<24"
+llvm-tools = ">=23.1.6,<24"
+
+[tool.pixi.target.linux-64.dependencies]
+sysroot_linux-64 = ">=2.34"
+
+[tool.pixi.target.linux-aarch64.dependencies]
+sysroot_linux-aarch64 = ">=2.34"
 
 [tool.pixi.pypi-dependencies]
 mojo-pytest = { path = ".", editable = true }

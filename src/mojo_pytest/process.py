@@ -6,7 +6,7 @@ import os
 import signal
 import subprocess
 import threading
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,13 +29,21 @@ class ProcessRunner:
         self._live: set[subprocess.Popen[str]] = set()
         self._closed = False
 
-    def run(self, command: Sequence[str | os.PathLike[str]], cwd: Path, timeout: float | None = None) -> Completed:
+    def run(
+        self,
+        command: Sequence[str | os.PathLike[str]],
+        cwd: Path,
+        timeout: float | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> Completed:
+        """Runs `command` to its end, with `env` added to this process's environment."""
         with self._lock:
             if self._closed:
                 raise RuntimeError("the test session is over")
             process = subprocess.Popen(
                 command,
                 cwd=cwd,
+                env={**os.environ, **(env or {})},
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

@@ -76,6 +76,7 @@ Set these in your pytest configuration:
 | `mojo_executable` | `mojo` | The Mojo executable |
 | `mojo_jobs` | CPU count, at most 4 | Files to build at once, across all xdist workers (or `--mojo-jobs N`) |
 | `mojo_timeout` | `0` (no limit) | Seconds each test may run (or `--mojo-timeout SECONDS`) |
+| `mojo_coverage` | `false` | Experimental: include Mojo in pytest-cov's reports; see [Coverage](#coverage) |
 
 ```toml
 [tool.pytest.ini_options]
@@ -97,9 +98,53 @@ pytest -n 4
 
 The workers share the building: each file is built once, and `mojo_jobs` limits how many build at once across all of them. This saves the most time when the binaries are already cached; otherwise compiling takes most of the run, and plain `pytest` already does that in parallel.
 
+### Coverage
+
+Experimental. With [pytest-cov](https://pytest-cov.readthedocs.io), one report can cover both languages:
+
+```console
+$ pytest --cov=src --cov-report=term-missing
+Name                      Stmts   Miss  Cover   Missing
+-------------------------------------------------------
+src/report/__init__.py        8      0   100%
+src/stats/__init__.mojo      23      8    65%   45-50, 67-69
+```
+
+It needs pytest-cov 7.1+, Mojo from conda or pixi, and `clang` and `llvm-cov` on `PATH`. For Mojo 1.3 they must be from LLVM 23. In a pixi project:
+
+```toml
+[dependencies]
+pytest-cov = ">=7.1"
+clang = ">=23.1.6,<24"
+compiler-rt = ">=23.1.6,<24"
+llvm-tools = ">=23.1.6,<24"
+# On Linux also sysroot_linux-64 or sysroot_linux-aarch64, ">=2.34"
+```
+
+Then turn it on, and tell coverage.py about it:
+
+```toml
+[tool.pytest.ini_options]
+mojo_coverage = true
+
+[tool.coverage.run]
+plugins = ["mojo_pytest.coverage"]
+```
+
+It only does anything when pytest runs with `--cov`. Test files are then built a second time, without optimization, so the first run with coverage takes longer. Test contexts (`--cov-context=test`) and `# pragma: no cover`, on a line or a `def`, work as for Python. Add `.mojo-coverage.json`, which it writes next to `.coverage`, to your `.gitignore`.
+
+Its limits:
+
+- It measures lines, not branches, and refuses to run with `--cov-branch`.
+- Mojo code that Python tests call, through an extension module, isn't measured. Files that define an extension module are left out of the report.
+- A test that crashes, aborts or times out adds nothing to the report.
+- Mojo doesn't compile functions that nothing calls. They are found in the source instead, and reported as not covered. So are functions that only run at compile time.
+- `@inline(.always)` and `@inline(.nodebug)` functions can't be measured, and are left out.
+- A few simple lines, such as some `return` statements, aren't counted.
+
 ### With other plugins
 
-Mojo tests are ordinary pytest items, so plugins that act on whole tests work on them. These have been tried: pytest-xdist, pytest-randomly, pytest-html, pytest-rerunfailures and pytest-timeout. Plugins that work through fixtures, such as pytest-benchmark, or decorators, such as Hypothesis, only apply to Python tests, which can call Mojo code.
+Mojo tests are ordinary pytest items, so plugins that act on whole tests work on them. These have been tried: pytest-xdist, pytest-cov, pytest-randomly, pytest-html, pytest-rerunfailures and pytest-timeout. Plugins that work through fixtures, such as pytest-benchmark, or decorators, such as Hypothesis, only apply to Python tests, which can call Mojo code.
 
 Prefer `mojo_timeout` to pytest-timeout for Mojo tests. pytest-timeout also counts the time a test waits for its file to build, and its `thread` method ends pytest without stopping the Mojo test that hung.
 

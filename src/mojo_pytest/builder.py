@@ -14,7 +14,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from mojo_pytest.process import ProcessRunner
+from mojo_pytest import gcov
+from mojo_pytest.process import Completed, ProcessRunner
 from mojo_pytest.scanner import imported_modules
 
 SOURCE_SUFFIXES = (".mojo", ".🔥")
@@ -37,6 +38,8 @@ class BuildOptions:
     include: tuple[str, ...] = (".",)
     defines: tuple[str, ...] = ()
     extra_args: tuple[str, ...] = ()
+    coverage: gcov.Tools | None = None
+    """What to add line counters with, if the binaries should have them."""
 
     def flags(self) -> list[str]:
         flags: list[str] = []
@@ -119,9 +122,8 @@ class Builder:
 
             binary.parent.mkdir(exist_ok=True)
             partial = binary.with_name(f"{binary.name}.partial")
-            command = [mojo, "build", *self._options.flags(), str(path), "-o", str(partial)]
             with self._job_slot():
-                result = self._processes.run(command, cwd=self._options.root)
+                result = self._compile(mojo, path, partial)
             if result.returncode != 0:
                 shutil.rmtree(binary.parent)
                 output = (result.stderr + result.stdout).strip()
@@ -134,6 +136,17 @@ class Builder:
                 return binary
             shutil.rmtree(binary.parent)
         raise BuildError(f"{path.name} or something it imports kept changing while it was being built")
+
+    def _compile(self, mojo: str, path: Path, output: Path) -> Completed:
+        options = self._options
+        if options.coverage is None:
+            command = [mojo, "build", *options.flags(), str(path), "-o", str(output)]
+            return self._processes.run(command, cwd=options.root)
+        # Mojo records the path of an imported file the way its import directory was given.
+        include_dirs = options.include_dirs()
+        flags = [flag for directory in include_dirs for flag in ("-I", str(directory))] + options.flags()
+        dirs = [options.root, *include_dirs]
+        return gcov.build(self._processes, options.coverage, mojo, flags, dirs, path, output, options.root)
 
     @contextmanager
     def _job_slot(self) -> Iterator[None]:
@@ -169,6 +182,9 @@ class Builder:
                 if version.returncode != 0:
                     raise BuildError(f"`{mojo} --version` failed:\n{version.stderr.strip()}")
                 description = [mojo, version.stdout, *_installed_packages(Path(mojo))]
+                if tools := self._options.coverage:
+                    clang_version = self._processes.run([tools.clang, "--version"], cwd=self._options.root)
+                    description += [tools.clang, clang_version.stdout]
                 self._toolchain = (mojo, "\n".join(description))
             return self._toolchain
 
