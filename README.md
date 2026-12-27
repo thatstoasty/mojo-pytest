@@ -97,9 +97,15 @@ pytest -n 4
 
 The workers share the building: each file is built once, and `mojo_jobs` limits how many build at once across all of them. This saves the most time when the binaries are already cached; otherwise compiling takes most of the run, and plain `pytest` already does that in parallel.
 
+### With other plugins
+
+Mojo tests are ordinary pytest items, so plugins that act on whole tests work on them. These have been tried: pytest-xdist, pytest-randomly, pytest-html, pytest-rerunfailures and pytest-timeout. Plugins that work through fixtures, such as pytest-benchmark, or decorators, such as Hypothesis, only apply to Python tests, which can call Mojo code.
+
+Prefer `mojo_timeout` to pytest-timeout for Mojo tests. pytest-timeout also counts the time a test waits for its file to build, and its `thread` method ends pytest without stopping the Mojo test that hung.
+
 ## Example
 
-[examples/mixed](examples/mixed) is a pixi project with Python code, a Mojo package, and a Python extension module written in Mojo, all tested by one `pytest` run.
+[examples/mixed](examples/mixed) is a pixi project with Python code, a Mojo package, and a Python extension module written in Mojo, all tested by one `pytest` run alongside Hypothesis, pytest-benchmark, pytest-randomly and pytest-html.
 
 ## Development
 
