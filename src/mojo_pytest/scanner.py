@@ -57,7 +57,13 @@ def scan(source: str) -> Scan:
     `suite.test[f]()` registers `f`, whatever its name.
     """
     code = strip_strings_and_comments(source)
-    lines = {m[1]: code.count("\n", 0, m.start()) for m in _FUNCTION.finditer(code)}
+    lines: dict[str, int] = {}
+    line = position = 0
+    for match in _FUNCTION.finditer(code):
+        # Counted from the previous function, because counting from the top each time is slow in a long file.
+        line += code.count("\n", position, match.start())
+        position = match.start()
+        lines[match[1]] = line
 
     names: list[str] = []
     if "__functions_in_module" in code:
