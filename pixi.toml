@@ -1,6 +1,6 @@
 [workspace]
 name = "mojo-pytest"
-version = "0.3.0"
+version = "0.4.0"
 description = "A pytest plugin that collects and runs Mojo TestSuite files."
 authors = ["Mikhail Tavarez <miktavarez@gmail.com>"]
 channels = ["https://conda.modular.com/max", "conda-forge"]
