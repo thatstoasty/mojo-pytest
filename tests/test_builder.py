@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from mojo_pytest.builder import Builder, BuildError, BuildOptions
+from mojo_pytest.builder import Builder, BuildError, BuildOptions, MojoCompiler
 from mojo_pytest.process import ProcessRunner
 
 FAKE_MOJO = """#!/bin/sh
@@ -40,10 +40,10 @@ class Project:
     def build(self, **options):
         return self.builder(**options).build(self.test)
 
-    def builder(self, jobs=4, **options):
+    def builder(self, jobs=4, compiler=None, **options):
         """Makes a new `Builder`, as a new pytest session would."""
         options = BuildOptions(root=self.root, mojo=str(self.root / "fake-mojo"), **options)
-        return Builder(options, self.root / "cache", ProcessRunner(), jobs)
+        return Builder(options, self.root / "cache", ProcessRunner(), jobs, compiler)
 
     @property
     def builds(self):
@@ -182,3 +182,19 @@ def test_builders_sharing_a_cache_share_the_job_limit(project):
     counts = [int(line) for line in (project.root / "counts").read_text().split()]
     assert len(counts) == 6
     assert max(counts) == 2
+
+
+def test_rebuilds_when_the_compiler_changes(project):
+    class Described(MojoCompiler):
+        def __init__(self, description):
+            self.description = description
+
+        def describe(self, processes, root):
+            return [self.description]
+
+    plain = project.build()
+    first = project.build(compiler=Described("clang 1"))
+    second = project.build(compiler=Described("clang 2"))
+    assert len({plain, first, second}) == 3
+    assert project.build(compiler=Described("clang 1")) == first
+    assert project.builds == 3

@@ -13,8 +13,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
-from mojo_pytest import gcov
 from mojo_pytest.process import Completed, ProcessRunner
 from mojo_pytest.scanner import imported_modules
 
@@ -38,8 +38,6 @@ class BuildOptions:
     include: tuple[str, ...] = (".",)
     defines: tuple[str, ...] = ()
     extra_args: tuple[str, ...] = ()
-    coverage: gcov.Tools | None = None
-    """What to add line counters with, if the binaries should have them."""
 
     def flags(self) -> list[str]:
         flags: list[str] = []
@@ -59,6 +57,36 @@ class BuildOptions:
         return [self.root / path for path in dirs]
 
 
+class Compiler(Protocol):
+    """Turns one test file into a binary. `Builder` decides when to, and keeps the result."""
+
+    def describe(self, processes: ProcessRunner, root: Path) -> list[str]:
+        """Describes what it uses besides `mojo`, so that binaries are rebuilt when that changes.
+
+        Compilers that make different binaries must have different descriptions.
+        """
+        ...
+
+    def compile(
+        self, processes: ProcessRunner, mojo: str, options: BuildOptions, path: Path, output: Path
+    ) -> Completed:
+        """Builds `path` into `output`, whose directory is kept for as long as the binary is."""
+        ...
+
+
+class MojoCompiler:
+    """Runs plain `mojo build`."""
+
+    def describe(self, processes: ProcessRunner, root: Path) -> list[str]:
+        return []
+
+    def compile(
+        self, processes: ProcessRunner, mojo: str, options: BuildOptions, path: Path, output: Path
+    ) -> Completed:
+        command = [mojo, "build", *options.flags(), str(path), "-o", str(output)]
+        return processes.run(command, cwd=options.root)
+
+
 @dataclass(frozen=True)
 class _SourceFile:
     digest: str
@@ -68,7 +96,14 @@ class _SourceFile:
 class Builder:
     """Turns test files into binaries. Safe to call from several threads and several processes."""
 
-    def __init__(self, options: BuildOptions, cache_dir: Path, processes: ProcessRunner, jobs: int = 1) -> None:
+    def __init__(
+        self,
+        options: BuildOptions,
+        cache_dir: Path,
+        processes: ProcessRunner,
+        jobs: int = 1,
+        compiler: Compiler | None = None,
+    ) -> None:
         """Creates a builder.
 
         Args:
@@ -76,11 +111,13 @@ class Builder:
             cache_dir: Where binaries are kept. Builders that share it cooperate through lock files.
             processes: Runs the compiler.
             jobs: How many builds may run at once, counting every builder that shares `cache_dir`.
+            compiler: What to build with, if not plain `mojo build`.
         """
         self._options = options
         self._cache_dir = cache_dir
         self._jobs = jobs
         self._processes = processes
+        self._compiler = compiler or MojoCompiler()
         self._sources: dict[tuple[Path, int, int], _SourceFile] = {}
         self._toolchain_lock = threading.Lock()
         self._toolchain: tuple[str, str] | None = None
@@ -123,7 +160,7 @@ class Builder:
             binary.parent.mkdir(exist_ok=True)
             partial = binary.with_name(f"{binary.name}.partial")
             with self._job_slot():
-                result = self._compile(mojo, path, partial)
+                result = self._compiler.compile(self._processes, mojo, self._options, path, partial)
             if result.returncode != 0:
                 shutil.rmtree(binary.parent)
                 output = (result.stderr + result.stdout).strip()
@@ -136,17 +173,6 @@ class Builder:
                 return binary
             shutil.rmtree(binary.parent)
         raise BuildError(f"{path.name} or something it imports kept changing while it was being built")
-
-    def _compile(self, mojo: str, path: Path, output: Path) -> Completed:
-        options = self._options
-        if options.coverage is None:
-            command = [mojo, "build", *options.flags(), str(path), "-o", str(output)]
-            return self._processes.run(command, cwd=options.root)
-        # Mojo records the path of an imported file the way its import directory was given.
-        include_dirs = options.include_dirs()
-        flags = [flag for directory in include_dirs for flag in ("-I", str(directory))] + options.flags()
-        dirs = [options.root, *include_dirs]
-        return gcov.build(self._processes, options.coverage, mojo, flags, dirs, path, output, options.root)
 
     @contextmanager
     def _job_slot(self) -> Iterator[None]:
@@ -182,9 +208,7 @@ class Builder:
                 if version.returncode != 0:
                     raise BuildError(f"`{mojo} --version` failed:\n{version.stderr.strip()}")
                 description = [mojo, version.stdout, *_installed_packages(Path(mojo))]
-                if tools := self._options.coverage:
-                    clang_version = self._processes.run([tools.clang, "--version"], cwd=self._options.root)
-                    description += [tools.clang, clang_version.stdout]
+                description += self._compiler.describe(self._processes, self._options.root)
                 self._toolchain = (mojo, "\n".join(description))
             return self._toolchain
 

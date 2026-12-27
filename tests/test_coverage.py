@@ -232,3 +232,73 @@ def test_pragma_excludes_a_line_or_function(tmp_path):
     reporter = MojoReporter(str(source), tmp_path / "none.json")
     assert reporter.lines() == {1, 2, 4, 5, 6}
     assert reporter.excluded_lines() == {1, 2, 6}
+
+
+PASSING = TESTS.split("def test_fails")[0].rstrip() + "\n" + MAIN
+
+
+def mojo_cov(pytester, *args):
+    return pytester.run(BESIDE_PYTHON / "mojo-cov", "run", "-I", "src", "--source", "src", *args)
+
+
+def missing_in_lcov(path):
+    """Maps each file in an lcov report to its uncovered lines."""
+    found = {}
+    for line in path.read_text().splitlines():
+        kind, _, value = line.partition(":")
+        if kind == "SF":
+            lines = found[value] = []
+        elif kind == "DA":
+            number, hits = value.split(",")
+            assert hits in ("0", "1")
+            if hits == "0":
+                lines.append(int(number))
+    return found
+
+
+@needs_tools
+def test_command_writes_lcov(project):
+    # It needs no plugin setting, and the branch setting is for Python.
+    (project.path / ".coveragerc").write_text("[run]\nbranch = true\nparallel = true\n")
+    (project.path / "tests/test_shapes.mojo").write_text(PASSING)
+    result = mojo_cov(project, "--lcov", "out/coverage.info", "tests/test_shapes.mojo")
+    assert result.ret == 0
+    result.stdout.fnmatch_lines(["*3 passed*"])
+    expected = {"src/shapes.mojo": [6, 13, 14, 15, 27, 28], "src/untested.mojo": [1, 2]}
+    assert missing_in_lcov(project.path / "out/coverage.info") == expected
+    assert not list(project.path.glob(".coverage")) + list(project.path.glob(".mojo-coverage.json"))
+
+
+@needs_tools
+def test_command_carries_on_after_a_failure(project):
+    tests = project.path / "tests"
+    (tests / "test_passing.mojo").write_text(PASSING)
+    (tests / "test_broken.mojo").write_text("def main():\n    nonsense\n")
+    files = [f"tests/test_{name}.mojo" for name in ("broken", "shapes", "passing")]
+    result = mojo_cov(project, "--lcov", "coverage.info", *files)
+    assert result.ret == 1
+    result.stderr.fnmatch_lines(["*test_broken.mojo did not build", "*test_shapes.mojo crashed with signal *"])
+    assert missing_in_lcov(project.path / "coverage.info")["src/shapes.mojo"] == [6, 13, 14, 15, 27, 28]
+
+
+@needs_tools
+def test_command_writes_a_data_file(project):
+    (project.path / "tests/test_shapes.mojo").write_text(PASSING)
+    assert mojo_cov(project, "tests/test_shapes.mojo").ret == 0
+    assert project.run(sys.executable, "-m", "coverage", "json").ret == 0
+    assert missing(project)["src/shapes.mojo"] == [6, 13, 14, 15, 27, 28]
+
+
+def test_command_cannot_start(project):
+    result = mojo_cov(project, "tests/no_such_file.mojo")
+    assert result.ret == 2
+    result.stderr.fnmatch_lines(["*no such file: tests/no_such_file.mojo"])
+    (project.path / ".coveragerc").write_text("")
+    result = mojo_cov(project, "tests/test_shapes.mojo")
+    assert result.ret == 2
+    result.stderr.fnmatch_lines(["*plugins = *mojo_pytest.coverage*"])
+
+
+def test_command_does_not_load_pytest(pytester):
+    code = "import sys, mojo_pytest.cli, mojo_pytest.coverage; sys.exit('pytest' in sys.modules)"
+    assert pytester.run(sys.executable, "-c", code).ret == 0

@@ -11,10 +11,11 @@ import os
 import re
 import shutil
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from mojo_pytest.builder import BuildOptions
 from mojo_pytest.process import Completed, ProcessRunner
 
 _LINE = re.compile(r" *(?P<count>-|#####|=====|\d+)\*?: *(?P<number>\d+):(?P<text>.*)")
@@ -34,48 +35,56 @@ def find_tools() -> Tools | None:
     return Tools(clang, llvm_cov) if clang and llvm_cov else None
 
 
-def build(
-    processes: ProcessRunner,
-    tools: Tools,
-    mojo: str,
-    flags: list[str],
-    measured_dirs: Sequence[Path],
-    path: Path,
-    output: Path,
-    root: Path,
-) -> Completed:
-    """Does what `mojo build path -o output` does, adding counters to the code in `measured_dirs`.
+class GcovCompiler:
+    """Does what `mojo build` does, adding counters to the project's own code.
 
-    The directory of `output` must be kept, because `read` needs the files that describe the counters.
+    It leaves files that describe the counters next to the binary, which `read` needs.
     """
-    libraries = Path(mojo).parent.parent / "lib"
-    if not any(libraries.glob(f"lib{_RUNTIME}.*")):
-        reason = f"mojo_coverage needs Mojo from conda or pixi: there is no {_RUNTIME} in {libraries}"
-        return Completed(1, "", reason)
 
-    llvm_code = output.parent / "test.ll"
-    # Mojo has a cache of its own, which ignores where files are. The same code in another directory,
-    # such as a second checkout, would get LLVM code with the first one's paths. A define prevents that.
-    location = hashlib.sha256("\0".join((str(path), *map(str, measured_dirs))).encode()).hexdigest()[:16]
-    # Without optimization, or lines that were merged or removed would be missing from the counts.
-    command = [mojo, "build", *flags, "-D", f"MOJO_PYTEST_LOCATION={location}", "--emit", "llvm", "-g", "-O0"]
-    command += [str(path), "-o", str(llvm_code)]
-    result = processes.run(command, cwd=root)
-    if result.returncode != 0:
+    def __init__(self, tools: Tools) -> None:
+        self._tools = tools
+
+    def describe(self, processes: ProcessRunner, root: Path) -> list[str]:
+        return [self._tools.clang, processes.run([self._tools.clang, "--version"], cwd=root).stdout]
+
+    def compile(
+        self, processes: ProcessRunner, mojo: str, options: BuildOptions, path: Path, output: Path
+    ) -> Completed:
+        root = options.root
+        include_dirs = options.include_dirs()
+        measured_dirs = [root, *include_dirs]
+        # Mojo records the path of an imported file the way its import directory was given.
+        flags = [flag for directory in include_dirs for flag in ("-I", str(directory))] + options.flags()
+
+        libraries = Path(mojo).parent.parent / "lib"
+        if not any(libraries.glob(f"lib{_RUNTIME}.*")):
+            reason = f"Mojo coverage needs Mojo from conda or pixi: there is no {_RUNTIME} in {libraries}"
+            return Completed(1, "", reason)
+
+        llvm_code = output.parent / "test.ll"
+        # Mojo has a cache of its own, which ignores where files are. The same code in another directory,
+        # such as a second checkout, would get LLVM code with the first one's paths. A define prevents that.
+        location = hashlib.sha256("\0".join((str(path), *map(str, measured_dirs))).encode()).hexdigest()[:16]
+        # Without optimization, or lines that were merged or removed would be missing from the counts.
+        command = [mojo, "build", *flags, "-D", f"MOJO_PYTEST_LOCATION={location}", "--emit", "llvm", "-g", "-O0"]
+        command += [str(path), "-o", str(llvm_code)]
+        result = processes.run(command, cwd=root)
+        if result.returncode != 0:
+            return result
+
+        # Counting only these leaves out the standard library, whose recorded paths are relative.
+        measured = "|".join(sorted({re.escape(str(d)) for given in measured_dirs for d in (given, given.resolve())}))
+        command = [self._tools.clang, "-O0", "-fPIC", "--coverage", f"-fprofile-filter-files=^({measured})/.*"]
+        command += ["-Wno-override-module", str(llvm_code), "-o", str(output)]
+        command += ["-L", str(libraries), f"-l{_RUNTIME}", "-lm", f"-Wl,-rpath,{libraries}"]
+        command += _linker_flags(flags, root)
+        # clang describes the counters in files where it runs, and binaries look for the same directory.
+        result = processes.run(command, cwd=output.parent, env=_sdk(processes, root))
+        llvm_code.unlink()
+        if result.returncode != 0:
+            hint = f"Could not compile for coverage with {self._tools.clang}. It may be too old for this Mojo.\n"
+            return Completed(result.returncode, result.stdout, hint + result.stderr)
         return result
-
-    # Counting only these leaves out the standard library, whose recorded paths are relative.
-    measured = "|".join(sorted({re.escape(str(d)) for given in measured_dirs for d in (given, given.resolve())}))
-    command = [tools.clang, "-O0", "-fPIC", "--coverage", f"-fprofile-filter-files=^({measured})/.*"]
-    command += ["-Wno-override-module", str(llvm_code), "-o", str(output)]
-    command += ["-L", str(libraries), f"-l{_RUNTIME}", "-lm", f"-Wl,-rpath,{libraries}", *_linker_flags(flags, root)]
-    # clang describes the counters in files where it runs, and binaries look for the same directory.
-    result = processes.run(command, cwd=output.parent, env=_sdk(processes, root))
-    llvm_code.unlink()
-    if result.returncode != 0:
-        hint = f"mojo_coverage could not compile with {tools.clang}. It may be too old for this Mojo.\n"
-        return Completed(result.returncode, result.stdout, hint + result.stderr)
-    return result
 
 
 def _linker_flags(flags: list[str], root: Path) -> Iterator[str]:

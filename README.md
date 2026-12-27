@@ -142,6 +142,25 @@ Its limits:
 - `@inline(.always)`, `@inline(.nodebug)` and `@always_inline` functions can't be measured, and are left out.
 - A few simple lines, such as some `return` statements, aren't counted.
 
+### Coverage without pytest
+
+Experimental. `mojo-cov run` builds Mojo files, runs them, and writes an [lcov](https://github.com/linux-test-project/lcov) report:
+
+```bash
+mojo-cov run -I src --source src --lcov coverage.info tests/test_*.mojo
+```
+
+It needs coverage.py (`pip install coverage`), and the same Mojo, `clang` and `llvm-cov` as above, but no settings. The files can be `TestSuite` files or any other program with a `main()`. It exits with 1 if one of them fails, and still writes the report. `mojo-cov run --help` lists its options; it doesn't read the `mojo_*` settings.
+
+Without `--lcov` it replaces `.coverage`, for `coverage report` and coverage.py's other commands. That does need the `plugins` setting above.
+
+The limits above apply, and:
+
+- Each file runs as one process, so a crash or timeout loses the coverage of the whole file, not of one test.
+- The report says whether each line ran, as 1 or 0, not how many times. It has no function records.
+
+Binaries are kept in `.mojo-cov`, which ignores itself in git and can be deleted at any time.
+
 ### With other plugins
 
 Mojo tests are ordinary pytest items, so plugins that act on whole tests work on them. These have been tried: pytest-xdist, pytest-cov, pytest-randomly, pytest-html, pytest-rerunfailures and pytest-timeout. Plugins that work through fixtures, such as pytest-benchmark, or decorators, such as Hypothesis, only apply to Python tests, which can call Mojo code.

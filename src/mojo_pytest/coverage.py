@@ -1,7 +1,7 @@
-"""Adds Mojo to pytest-cov's reports.
+"""Adds Mojo to coverage.py's reports.
 
-pytest-cov merges every data file it finds next to its own when the tests finish. `Recorder` writes
-one with the Mojo lines that ran, and `MojoCoverage` tells coverage.py which lines could have.
+`Recorder` writes a data file with the Mojo lines that ran, and `MojoCoverage` tells coverage.py
+which lines could have. Nothing here depends on pytest.
 """
 
 from __future__ import annotations
@@ -13,12 +13,11 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-import pytest
 from coverage import Coverage, CoverageData
 from coverage.plugin import CoveragePlugin, FileReporter
 
@@ -27,8 +26,8 @@ from mojo_pytest.builder import SOURCE_SUFFIXES
 from mojo_pytest.process import ProcessRunner
 from mojo_pytest.scanner import strip_strings_and_comments
 
-_CONFIG_NAME = "mojo_pytest.coverage"
-_PLUGIN_NAME = f"{_CONFIG_NAME}.MojoCoverage"
+CONFIG_NAME = "mojo_pytest.coverage"
+_PLUGIN_NAME = f"{CONFIG_NAME}.MojoCoverage"
 # Not named `.coverage.*`, or coverage.py would try to merge it.
 _LINES_FILE = ".mojo-coverage.json"
 
@@ -36,6 +35,10 @@ _DEF = re.compile(r"([ \t]*)def[ \t]+\w")
 _INLINED = re.compile(r"\s*@(always_inline\b|inline\(\s*\w*\.(always|nodebug)\b)")
 _EXCLUDED = re.compile(r"#\s*pragma:\s*no\s*cover", re.IGNORECASE)
 _EXTENSION_MODULE = re.compile(r"^def PyInit_", re.MULTILINE)
+
+
+class SetupError(Exception):
+    """Coverage can't be measured; the message is what the user should see."""
 
 
 def coverage_init(reg, options) -> None:
@@ -134,21 +137,51 @@ def _unclosed(line: str) -> int:
 class Recorder:
     """Records which Mojo lines each test runs."""
 
-    def __init__(self, config: pytest.Config, tools: gcov.Tools, settings: Coverage, processes: ProcessRunner) -> None:
-        self.tools = tools
+    def __init__(
+        self,
+        settings: Coverage,
+        processes: ProcessRunner,
+        root: Path,
+        include: Iterable[str],
+        sources: list[str] | None = None,
+        suffix: str | None = None,
+        per_test: bool = False,
+        add_untested: bool = True,
+    ) -> None:
+        """Creates a recorder.
+
+        Args:
+            settings: Says where the data file goes, and what to measure.
+            processes: Runs the tools.
+            root: The directory that tests run in.
+            include: Import directories, relative to `root`.
+            sources: Paths or packages to measure, instead of the ones in `settings`.
+            suffix: Added to the data file's name.
+            per_test: Whether to record which test ran each line.
+            add_untested: Whether `finish` adds the files in `sources` that no test uses.
+
+        Raises:
+            SetupError: If clang or llvm-cov is missing.
+        """
+        tools = gcov.find_tools()
+        if tools is None:
+            raise SetupError("Mojo coverage needs `clang` and `llvm-cov`; put them on PATH")
+        self.compiler = gcov.GcovCompiler(tools)
+        """Builds the binaries that `measure` can read."""
+        self._tools = tools
         self._processes = processes
-        self._root = config.rootpath
+        self._root = root
         data_file = os.path.abspath(settings.get_option("run:data_file"))
-        self._data = CoverageData(data_file, suffix=f"mojo.{os.getpid()}")
+        self._data = CoverageData(data_file, suffix=suffix)
         self._lines_file = _lines_file(data_file)
         self._relative = bool(settings.get_option("run:relative_files"))
-        self._per_test = config.option.cov_context == "test"
+        self._per_test = per_test
         self._omit = settings.get_option("run:omit") or []
-        self._is_worker = hasattr(config, "workerinput")
+        self._add_untested = add_untested
         self._counted: dict[Path, set[int]] = {}
 
-        given = [s for s in config.option.cov_source if isinstance(s, str)] or settings.get_option("run:source")
-        import_dirs = [self._root, *(self._root / path for path in config.getini("mojo_include"))]
+        given = sources or settings.get_option("run:source")
+        import_dirs = [root, *(root / path for path in include)]
         self._sources = None if given is None else list(_find_sources(given, import_dirs))
 
     @contextmanager
@@ -157,7 +190,7 @@ class Recorder:
         with tempfile.TemporaryDirectory(prefix="mojo-pytest-", ignore_cleanup_errors=True) as directory:
             yield gcov.environment(Path(directory))
             ran: dict[Path, set[int]] = {}
-            for file, line, did_run in gcov.read(self._processes, self.tools, Path(directory), self._root):
+            for file, line, did_run in gcov.read(self._processes, self._tools, Path(directory), self._root):
                 if self._is_measured(file):
                     self._counted.setdefault(file, set()).add(line)
                     ran.setdefault(file, set()).update([line] if did_run else [])
@@ -168,7 +201,7 @@ class Recorder:
         """Saves what the report needs besides the lines that ran."""
         _add_lines(self._lines_file, self._counted)
         # Like Python files that are never imported, these only count if the user named their directory.
-        if self._sources and not self._is_worker:
+        if self._sources and self._add_untested:
             files = {file.resolve() for source in self._sources for file in _mojo_files(source)}
             files = {file for file in files if self._is_measured(file) and not _is_extension_module(file)}
             self._add({file: set() for file in files}, None)
@@ -188,26 +221,13 @@ class Recorder:
             self._data.add_file_tracers(dict.fromkeys(named, _PLUGIN_NAME))
 
 
-def start(config: pytest.Config, processes: ProcessRunner) -> Recorder | None:
-    """Makes a recorder, if pytest-cov is on.
-
-    Raises:
-        pytest.UsageError: If something it needs is missing.
-    """
-    if not getattr(config.option, "cov_source", None) or config.option.no_cov:
-        return None
-    settings = Coverage(config_file=config.option.cov_config)
-    if config.option.cov_branch or settings.get_option("run:branch"):
-        raise pytest.UsageError("mojo_coverage can't measure branches; turn off branch coverage or mojo_coverage")
-    if _CONFIG_NAME not in (settings.get_option("run:plugins") or []):
-        raise pytest.UsageError(
-            f'mojo_coverage needs `plugins = ["{_CONFIG_NAME}"]` under [tool.coverage.run] in pyproject.toml, '
-            f"or `plugins = {_CONFIG_NAME}` under [run] in .coveragerc"
+def check_plugin(settings: Coverage) -> None:
+    """Raises `SetupError` if coverage.py isn't configured to report on Mojo files."""
+    if CONFIG_NAME not in (settings.get_option("run:plugins") or []):
+        raise SetupError(
+            f'Mojo coverage needs `plugins = ["{CONFIG_NAME}"]` under [tool.coverage.run] in pyproject.toml, '
+            f"or `plugins = {CONFIG_NAME}` under [run] in .coveragerc"
         )
-    tools = gcov.find_tools()
-    if tools is None:
-        raise pytest.UsageError("mojo_coverage needs `clang` and `llvm-cov`; put them on PATH")
-    return Recorder(config, tools, settings, processes)
 
 
 def _find_sources(given: list[str], import_dirs: list[Path]) -> Iterator[Path]:

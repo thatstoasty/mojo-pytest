@@ -23,6 +23,9 @@ classifiers = [
 [project.optional-dependencies]
 coverage = ["pytest-cov>=7.1"]
 
+[project.scripts]
+mojo-cov = "mojo_pytest.cli:main"
+
 [project.entry-points.pytest11]
 mojo = "mojo_pytest.plugin"
 

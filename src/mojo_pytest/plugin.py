@@ -98,10 +98,10 @@ class MojoSession:
         if config.getini("mojo_coverage"):
             # Imported here because it needs coverage.py, which is optional.
             try:
-                from mojo_pytest import coverage
+                from mojo_pytest import pytest_cov
             except ImportError as error:
                 raise pytest.UsageError(f"mojo_coverage needs pytest-cov: {error}") from error
-            self.recorder = coverage.start(config, self.processes)
+            self.recorder = pytest_cov.start(config, self.processes)
         self._config = config
         self._jobs = max(1, _option(config, "mojo_jobs"))
         # Every xdist worker builds ahead, and `Builder` limits them to `mojo_jobs` between them.
@@ -148,9 +148,9 @@ class MojoSession:
                 include=tuple(self._config.getini("mojo_include")),
                 defines=tuple(self._config.getini("mojo_defines")),
                 extra_args=tuple(self._config.getini("mojo_build_args")),
-                coverage=self.recorder.tools if self.recorder else None,
             )
-            self._builder = Builder(options, self._cache_dir(), self.processes, self._jobs)
+            compiler = self.recorder.compiler if self.recorder else None
+            self._builder = Builder(options, self._cache_dir(), self.processes, self._jobs, compiler)
         return self._builder
 
     def _cache_dir(self) -> Path:
